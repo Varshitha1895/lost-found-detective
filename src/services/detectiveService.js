@@ -44,8 +44,11 @@ export class DetectiveService {
     ];
     const isFlagged = Boolean(analysis.flagged || allFlagReasons.length > 0);
 
+    const editToken = crypto.randomBytes(16).toString('hex');
+
     const savedItem = this.store.addItem({
       ...validatedData,
+      editToken,
       images: validatedImages.map((img) => ({
         dataUrl: img.dataUrl,
         mimeType: img.mimeType,
@@ -89,6 +92,7 @@ export class DetectiveService {
 
     return {
       item: this.store.toPublicItem(savedItem),
+      editToken,
       analysisMode: analysis.aiMode,
       matchesFound: newMatches.map((m) => this.store.toPublicMatch(m)),
       emailStatus: reportEmail.status,
@@ -101,10 +105,26 @@ export class DetectiveService {
    * Updates an open item report before verification/recovery handoff,
    * re-runs integrity checks and rematching, and notifies the reporter.
    */
-  async updateItem(itemId, rawBody = {}, newValidatedImages = []) {
+  async updateItem(itemId, rawBody = {}, newValidatedImages = [], providedEditToken = '') {
     const existing = this.store.getItemById(itemId);
     if (!existing) {
       return { status: 404, error: 'Item not found.' };
+    }
+
+    if (existing.editToken) {
+      const supplied = String(providedEditToken || '').trim();
+      const expectedBuf = Buffer.from(existing.editToken, 'utf8');
+      const suppliedBuf = Buffer.from(supplied, 'utf8');
+      const tokenMatches =
+        supplied.length > 0 &&
+        expectedBuf.length === suppliedBuf.length &&
+        crypto.timingSafeEqual(expectedBuf, suppliedBuf);
+      if (!tokenMatches) {
+        return {
+          status: 403,
+          error: 'Unauthorized: a valid owner edit token is required to edit this report.',
+        };
+      }
     }
 
     const existingMatches = Array.from(this.store.matches.values()).filter(
@@ -149,6 +169,9 @@ export class DetectiveService {
         : existing.contactPhone || '',
       latitude: nextLat,
       longitude: nextLon,
+      isUrgentEssential: Object.prototype.hasOwnProperty.call(raw, 'isUrgentEssential')
+        ? raw.isUrgentEssential
+        : existing.isUrgentEssential,
       verificationId: raw.verificationId || '',
     };
 
@@ -316,6 +339,7 @@ export class DetectiveService {
           confidenceScore: comparison.confidenceScore,
           reasoning: comparison.reasoning,
           matchingAttributes: comparison.matchingAttributes,
+          matchBreakdown: comparison.matchBreakdown || null,
           verificationQuestions: comparison.verificationQuestions,
           expectedClues: comparison.expectedClues,
           flagged: Boolean(comparison.flagged),
@@ -432,7 +456,17 @@ export class DetectiveService {
 
     // Approved: mark match verified, items recovered, and emit email + recovery notifications
     const recoveryCode = `REC-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+    const handoverCode = `HND-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
     match.status = 'verified';
+    match.handover = {
+      code: handoverCode,
+      status: 'awaiting_handover',
+      ownerConfirmed: false,
+      finderConfirmed: false,
+      ownerConfirmedAt: null,
+      finderConfirmedAt: null,
+      completedAt: null,
+    };
     this.store.updateItemStatus(foundItem.id, 'recovered');
     if (lostItem) {
       this.store.updateItemStatus(lostItem.id, 'recovered');
@@ -445,6 +479,7 @@ export class DetectiveService {
       reasoning: evaluation.reasoning,
       aiMode: evaluation.aiMode,
       recoveryCode,
+      handoverCode,
       handoffContact: foundItem.contactEmail,
       handoffPhone: foundItem.contactPhone || null,
       ownerContact: lostItem?.contactEmail || null,
@@ -555,6 +590,121 @@ export class DetectiveService {
       result: {
         match: this.store.toPublicMatch(match),
         meetupSpot: match.meetupSpot,
+        notification,
+        emailStatus: emailAlerts[0]?.status || 'skipped',
+        emailMode: this.email.getMode(),
+        emailAlerts,
+      },
+    };
+  }
+
+  /**
+   * Records two-party physical handover confirmation using the recovery or handover code.
+   */
+  async confirmHandover(matchId, { role, code }) {
+    const match = this.store.getMatchById(matchId);
+    if (!match) {
+      return { status: 404, error: 'Match record not found.' };
+    }
+    if (match.status !== 'verified') {
+      return {
+        status: 409,
+        error: 'Ownership must be verified before confirming physical handover.',
+      };
+    }
+
+    const normalizedRole = String(role || '').trim().toLowerCase();
+    if (normalizedRole !== 'owner' && normalizedRole !== 'finder') {
+      return {
+        status: 400,
+        error: 'Handover role must be either "owner" or "finder".',
+      };
+    }
+
+    const suppliedCode = String(code || '').trim().toUpperCase();
+    const expectedHandover = String(match.handover?.code || '').trim().toUpperCase();
+    const expectedRecovery = String(match.verificationResult?.recoveryCode || '').trim().toUpperCase();
+    if (
+      !suppliedCode ||
+      (suppliedCode !== expectedHandover && suppliedCode !== expectedRecovery)
+    ) {
+      return {
+        status: 400,
+        error: 'Invalid handover or recovery code.',
+      };
+    }
+
+    if (!match.handover) {
+      match.handover = {
+        code: expectedHandover || `HND-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
+        status: 'awaiting_handover',
+        ownerConfirmed: false,
+        finderConfirmed: false,
+        ownerConfirmedAt: null,
+        finderConfirmedAt: null,
+        completedAt: null,
+      };
+    }
+
+    const nowIso = new Date().toISOString();
+    if (normalizedRole === 'owner') {
+      match.handover.ownerConfirmed = true;
+      match.handover.ownerConfirmedAt = nowIso;
+    } else {
+      match.handover.finderConfirmed = true;
+      match.handover.finderConfirmedAt = nowIso;
+    }
+
+    const completed = Boolean(
+      match.handover.ownerConfirmed && match.handover.finderConfirmed,
+    );
+    match.handover.status = completed ? 'completed' : 'partial_confirmed';
+    if (completed) {
+      match.handover.completedAt = nowIso;
+    }
+
+    const lostItem = this.store.getItemById(match.lostItemId);
+    const foundItem = this.store.getItemById(match.foundItemId);
+    if (completed) {
+      if (lostItem) lostItem.handoverCompleted = true;
+      if (foundItem) foundItem.handoverCompleted = true;
+    }
+
+    const emailAlerts = await this.email.sendHandoverConfirmedAlerts({
+      match,
+      lostItem,
+      foundItem,
+      role: normalizedRole,
+      completed,
+    });
+
+    const recipient =
+      normalizedRole === 'owner'
+        ? lostItem?.contactEmail || foundItem?.contactEmail || 'owner@campus.edu'
+        : foundItem?.contactEmail || lostItem?.contactEmail || 'finder@campus.edu';
+
+    const notification = this.store.addNotification({
+      type: completed ? 'handover_completed' : 'handover_partial',
+      matchId: match.id,
+      recipientEmail: recipient,
+      title: completed
+        ? `Safe Handover Completed — ${match.handover.code}`
+        : `Handover Confirmed by ${normalizedRole === 'owner' ? 'Owner' : 'Finder'}`,
+      message: completed
+        ? `Both Owner and Finder confirmed physical handover for "${foundItem?.title || 'Verified Item'}" with code ${match.handover.code}.`
+        : `${normalizedRole === 'owner' ? 'Owner' : 'Finder'} confirmed handover with code ${match.handover.code}. Waiting for ${normalizedRole === 'owner' ? 'Finder' : 'Owner'} confirmation.`,
+      recoveryCode: match.verificationResult?.recoveryCode || null,
+      handoverCode: match.handover.code,
+      emailStatus: emailAlerts[0]?.status || 'skipped',
+      emailMode: this.email.getMode(),
+    });
+
+    return {
+      status: 200,
+      result: {
+        completed,
+        handover: match.handover,
+        match: this.store.toPublicMatch(match),
         notification,
         emailStatus: emailAlerts[0]?.status || 'skipped',
         emailMode: this.email.getMode(),

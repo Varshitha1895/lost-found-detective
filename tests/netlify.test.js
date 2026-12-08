@@ -64,12 +64,16 @@ test('Netlify Function handler routes /api and /.netlify/functions/api requests 
   assert.equal(postJson.item.flagged, false);
   assert.equal(postJson.item.imageDataUrls.length, 1);
   assert.equal(postJson.item.maskedPhone, '+***-***-8000');
+  assert.ok(postJson.editToken);
 
-  // PATCH update works through Netlify Function handler too
+  // PATCH update works through Netlify Function handler with owner editToken
   const patchRes = await handler({
     httpMethod: 'PATCH',
     path: `/.netlify/functions/api/items/${postJson.item.id}`,
-    headers: { 'content-type': 'application/json' },
+    headers: {
+      'content-type': 'application/json',
+      'x-edit-token': postJson.editToken,
+    },
     body: JSON.stringify({
       title: 'Grey Lenovo ThinkPad X1',
       location: 'Engineering Hall',

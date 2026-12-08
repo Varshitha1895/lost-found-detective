@@ -87,11 +87,20 @@ export class DataStore {
     return this.items.get(id) || null;
   }
 
-  listItems({ type, category, status } = {}) {
+  listItems({ type, category, status, urgent, search } = {}) {
+    const searchTerm = typeof search === 'string' ? search.trim().toLowerCase() : '';
+    const urgentOnly = urgent === true || urgent === 'true';
+
     const all = Array.from(this.items.values()).filter((item) => {
       if (type && item.type !== type) return false;
       if (category && item.category !== category) return false;
       if (status && item.status !== status) return false;
+      if (urgentOnly && !item.isUrgentEssential) return false;
+      if (searchTerm) {
+        const publicView = this.toPublicItem(item);
+        const hay = `${publicView.title} ${publicView.description} ${publicView.location} ${publicView.category}`.toLowerCase();
+        if (!hay.includes(searchTerm)) return false;
+      }
       return true;
     });
 
@@ -150,6 +159,7 @@ export class DataStore {
         confidenceScore: matchData.confidenceScore,
         reasoning: matchData.reasoning,
         matchingAttributes: matchData.matchingAttributes,
+        matchBreakdown: matchData.matchBreakdown || existing.matchBreakdown || null,
         verificationQuestions: matchData.verificationQuestions,
         expectedClues: matchData.expectedClues,
         flagged: Boolean(matchData.flagged),
@@ -176,11 +186,25 @@ export class DataStore {
     return this.matches.get(id) || null;
   }
 
-  listMatches({ minScore = 0, itemId } = {}) {
+  listMatches({ minScore = 0, itemId, urgent, search } = {}) {
+    const searchTerm = typeof search === 'string' ? search.trim().toLowerCase() : '';
+    const urgentOnly = urgent === true || urgent === 'true';
+
     const all = Array.from(this.matches.values()).filter((m) => {
       if (m.confidenceScore < minScore) return false;
       if (itemId && m.lostItemId !== itemId && m.foundItemId !== itemId) {
         return false;
+      }
+      if (urgentOnly || searchTerm) {
+        const lost = this.getItemById(m.lostItemId);
+        const found = this.getItemById(m.foundItemId);
+        if (urgentOnly && !lost?.isUrgentEssential && !found?.isUrgentEssential) {
+          return false;
+        }
+        if (searchTerm) {
+          const hay = `${lost?.title || ''} ${found?.title || ''} ${m.reasoning || ''}`.toLowerCase();
+          if (!hay.includes(searchTerm)) return false;
+        }
       }
       return true;
     });
@@ -215,6 +239,10 @@ export class DataStore {
     const isRecovered = item.status === 'recovered';
     const isConfidentialFound = item.type === 'found' && !isRecovered;
     const isLocationProtected = !isRecovered;
+    const reasons = Array.isArray(item.flagReasons) ? item.flagReasons : [];
+    const hasImageFlag = Boolean(
+      item.flagged && reasons.some((r) => /image|photo|stock|1x1|small|uploaded/i.test(r)),
+    );
 
     return {
       id: item.id,
@@ -234,6 +262,8 @@ export class DataStore {
       maskedContact: maskEmail(item.contactEmail),
       maskedPhone: item.contactPhone ? maskPhone(item.contactPhone) : null,
       maskedVerificationId: item.maskedVerificationId || null,
+      isUrgentEssential: Boolean(item.isUrgentEssential),
+      handoverCompleted: Boolean(item.handoverCompleted),
       imageDataUrl: item.imageDataUrl,
       imageDataUrls: Array.isArray(item.images) && item.images.length > 0
         ? item.images.map((img) => img.dataUrl).filter(Boolean)
@@ -241,7 +271,10 @@ export class DataStore {
           ? [item.imageDataUrl]
           : [],
       flagged: Boolean(item.flagged),
-      flagReasons: Array.isArray(item.flagReasons) ? item.flagReasons : [],
+      flagReasons: reasons,
+      imageFlagged: hasImageFlag,
+      imageFlagReason: hasImageFlag ? reasons[0] : null,
+      imageAlignmentStatus: hasImageFlag ? 'flagged' : 'aligned',
       attributes: item.attributes,
       status: item.status,
       createdAt: item.createdAt,
@@ -284,14 +317,17 @@ export class DataStore {
       confidenceScore: match.confidenceScore,
       reasoning: match.reasoning,
       matchingAttributes: match.matchingAttributes,
+      matchBreakdown: match.matchBreakdown || null,
       verificationQuestions: match.verificationQuestions || [],
       flagged: Boolean(match.flagged || lostItem?.flagged || foundItem?.flagged),
       flagReasons: matchFlagReasons,
+      hasFlaggedImage: Boolean(lostItem?.flagged || foundItem?.flagged),
       failedAttempts: match.failedAttempts || 0,
       suspiciousClaimant: Boolean(match.suspiciousClaimant),
       status: match.status,
       verificationResult: match.verificationResult,
       meetupSpot: match.meetupSpot || null,
+      handover: match.handover || null,
       createdAt: match.createdAt,
     };
   }

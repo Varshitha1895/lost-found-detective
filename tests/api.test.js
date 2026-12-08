@@ -810,7 +810,7 @@ test('Customer safety protections: masked Aadhar/ID, location protection, camera
     const rawResponseText = JSON.stringify(postData);
     assert.equal(rawResponseText.includes('1234 5678 9012'), false);
     assert.equal(rawResponseText.includes('Room 215'), false);
-    assert.equal(postData.item.maskedVerificationId, 'Aadhar •••• •••• 9012');
+    assert.equal(postData.item.maskedVerificationId, 'XXXX-XXXX-9012');
     assert.equal(postData.item.isLocationProtected, true);
     assert.equal(postData.item.flagged, false);
     assert.equal(postData.item.imageDataUrls.length, 1);
@@ -1130,13 +1130,27 @@ test('Editing a submitted item report updates details, coordinates, masked ID, a
     assert.equal(createRes.status, 201);
     const created = await createRes.json();
     const itemId = created.item.id;
+    const editToken = created.editToken;
     const initialPhotoUrl = created.item.imageDataUrls[0];
+    assert.ok(editToken);
+    assert.equal(created.item.editToken, undefined);
     assert.equal(created.item.imageDataUrls.length, 1);
 
-    // 2. PATCH with JSON updates title/location/map pin/masked ID while preserving existing photo & contactEmail
-    const patchJsonRes = await fetch(`${srv.baseUrl}/api/items/${itemId}`, {
+    // 1b. Unauthorized edit without valid editToken is rejected with 403
+    const unauthRes = await fetch(`${srv.baseUrl}/api/items/${itemId}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'Unauthorized Edit' }),
+    });
+    assert.equal(unauthRes.status, 403);
+
+    // 2. PATCH with valid x-edit-token updates title/location/map pin/masked ID while preserving existing photo & contactEmail
+    const patchJsonRes = await fetch(`${srv.baseUrl}/api/items/${itemId}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-edit-token': editToken,
+      },
       body: JSON.stringify({
         title: 'Teal Hydro Flask Water Bottle 32oz',
         location: 'Main Campus Library - Café Wing Room 102',
@@ -1150,12 +1164,12 @@ test('Editing a submitted item report updates details, coordinates, masked ID, a
     assert.equal(patchJsonRes.status, 200);
     const patchJson = await patchJsonRes.json();
     assert.equal(patchJson.item.title, 'Teal Hydro Flask Water Bottle 32oz');
-    assert.equal(patchJson.item.maskedVerificationId, 'Aadhar •••• •••• 9876');
+    assert.equal(patchJson.item.maskedVerificationId, 'XXXX-XXXX-9876');
     assert.equal(patchJson.item.flagged, false);
     assert.equal(patchJson.item.imageDataUrls.length, 1);
     assert.ok(patchJson.item.updatedAt);
 
-    // 3. PATCH via multipart keeping initial photo + adding 2nd photo, then clearing photos to 0
+    // 3. PATCH via multipart keeping initial photo + adding 2nd photo
     const editForm = new FormData();
     editForm.set('title', 'Teal Hydro Flask Water Bottle 32oz');
     editForm.set('retainImageDataUrls', JSON.stringify([initialPhotoUrl]));
@@ -1166,6 +1180,7 @@ test('Editing a submitted item report updates details, coordinates, masked ID, a
     );
     const multiEditRes = await fetch(`${srv.baseUrl}/api/items/${itemId}`, {
       method: 'PATCH',
+      headers: { 'x-edit-token': editToken },
       body: editForm,
     });
     assert.equal(multiEditRes.status, 200);
@@ -1187,11 +1202,12 @@ test('Editing a submitted item report updates details, coordinates, masked ID, a
     );
     const tooManyRes = await fetch(`${srv.baseUrl}/api/items/${itemId}`, {
       method: 'PATCH',
+      headers: { 'x-edit-token': editToken },
       body: tooManyForm,
     });
     assert.equal(tooManyRes.status, 400);
 
-    // 4. Editing a recovered item returns 409 Conflict
+    // 4. Editing a recovered item returns 409 Conflict even with valid editToken
     const verifyRes = await fetch(
       `${srv.baseUrl}/api/matches/match-demo-1/verify`,
       {
@@ -1210,10 +1226,152 @@ test('Editing a submitted item report updates details, coordinates, masked ID, a
 
     const blockedEditRes = await fetch(`${srv.baseUrl}/api/items/item-lost-1`, {
       method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'x-edit-token': 'seed-edit-token-lost-1',
+      },
       body: JSON.stringify({ title: 'Should Fail After Recovery' }),
     });
     assert.equal(blockedEditRes.status, 409);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('Transparent match breakdown ("Why It Matched") and search + urgent essentials filters work across endpoints', async () => {
+  const srv = await startTestServer();
+  try {
+    // 1. Seeded & computed matches expose structured matchBreakdown signals
+    const matchesRes = await fetch(`${srv.baseUrl}/api/matches`);
+    assert.equal(matchesRes.status, 200);
+    const matchesData = await matchesRes.json();
+    assert.ok(matchesData.matches.length >= 3);
+    for (const m of matchesData.matches) {
+      assert.ok(m.matchBreakdown);
+      assert.equal(typeof m.matchBreakdown.categoryMatch?.matched, 'boolean');
+      assert.ok(m.matchBreakdown.locationCloseness?.label);
+      assert.ok(m.matchBreakdown.timeProximity?.label);
+      assert.ok(Array.isArray(m.matchBreakdown.keywordOverlap?.matchedKeywords));
+    }
+
+    // 2. Urgent Essentials filter includes preloaded Student ID Card + newly marked urgent items
+    const urgentPostRes = await fetch(`${srv.baseUrl}/api/items`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: 'lost',
+        title: 'Dorm Room Keys with Silver Fob',
+        category: 'Accessories',
+        description: 'Lost dorm apartment keys with silver fob and gym swipe tag near West Quad.',
+        location: 'West Quad',
+        timestamp: new Date().toISOString(),
+        contactEmail: 'keys.owner@campus.edu',
+        isUrgentEssential: true,
+      }),
+    });
+    assert.equal(urgentPostRes.status, 201);
+    const urgentPostJson = await urgentPostRes.json();
+    assert.equal(urgentPostJson.item.isUrgentEssential, true);
+
+    const urgentListRes = await fetch(`${srv.baseUrl}/api/items?urgent=true`);
+    assert.equal(urgentListRes.status, 200);
+    const urgentList = await urgentListRes.json();
+    assert.ok(urgentList.items.length >= 3);
+    assert.ok(urgentList.items.every((item) => item.isUrgentEssential === true));
+
+    const searchRes = await fetch(`${srv.baseUrl}/api/items?search=sony`);
+    assert.equal(searchRes.status, 200);
+    const searchData = await searchRes.json();
+    assert.ok(searchData.items.some((i) => i.title.toLowerCase().includes('sony')));
+
+    const urgentMatchesRes = await fetch(`${srv.baseUrl}/api/matches?urgent=true`);
+    assert.equal(urgentMatchesRes.status, 200);
+    const urgentMatchesData = await urgentMatchesRes.json();
+    assert.ok(urgentMatchesData.matches.some((m) => m.id === 'match-demo-2'));
+  } finally {
+    await srv.close();
+  }
+});
+
+test('Safe handover code generation and two-party handover confirmation flow complete cleanly', async () => {
+  const srv = await startTestServer();
+  try {
+    // 1. Pre-verification handover is rejected with 409
+    const preHandoverRes = await fetch(
+      `${srv.baseUrl}/api/matches/match-demo-1/handover`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ role: 'owner', code: 'HND-0000' }),
+      },
+    );
+    assert.equal(preHandoverRes.status, 409);
+
+    // 2. Ownership verification generates handoverCode & initializes awaiting_handover state
+    const verifyRes = await fetch(
+      `${srv.baseUrl}/api/matches/match-demo-1/verify`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          answers: [
+            'Yellow Pikachu enamel pin',
+            'Silver Logitech wireless mouse',
+            'Green velcro strap',
+          ],
+        }),
+      },
+    );
+    assert.equal(verifyRes.status, 200);
+    const verifyData = await verifyRes.json();
+    assert.ok(verifyData.evaluation.handoverCode.startsWith('HND-'));
+    assert.equal(verifyData.match.handover.status, 'awaiting_handover');
+
+    const code = verifyData.evaluation.handoverCode;
+
+    // 3. Invalid code is rejected with 400
+    const badCodeRes = await fetch(
+      `${srv.baseUrl}/api/matches/match-demo-1/handover`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ role: 'owner', code: 'WRONG-99' }),
+      },
+    );
+    assert.equal(badCodeRes.status, 400);
+
+    // 4. Owner confirms first -> partial_confirmed
+    const ownerRes = await fetch(
+      `${srv.baseUrl}/api/matches/match-demo-1/handover`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ role: 'owner', code }),
+      },
+    );
+    assert.equal(ownerRes.status, 200);
+    const ownerData = await ownerRes.json();
+    assert.equal(ownerData.completed, false);
+    assert.equal(ownerData.handover.ownerConfirmed, true);
+    assert.equal(ownerData.handover.finderConfirmed, false);
+    assert.equal(ownerData.handover.status, 'partial_confirmed');
+
+    // 5. Finder confirms second -> completed & emits handover_completed notification
+    const finderRes = await fetch(
+      `${srv.baseUrl}/api/matches/match-demo-1/handover`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ role: 'finder', code }),
+      },
+    );
+    assert.equal(finderRes.status, 200);
+    const finderData = await finderRes.json();
+    assert.equal(finderData.completed, true);
+    assert.equal(finderData.handover.status, 'completed');
+    assert.equal(finderData.match.lostItem.handoverCompleted, true);
+    assert.equal(finderData.match.foundItem.handoverCompleted, true);
+    assert.equal(finderData.notification.type, 'handover_completed');
   } finally {
     await srv.close();
   }

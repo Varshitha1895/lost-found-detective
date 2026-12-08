@@ -17,7 +17,7 @@ const PUBLIC_DIR = path.resolve(__dirname, '..', 'public');
 /**
  * Applies defensive HTTP security headers on every response.
  */
-function securityHeaders(_req, res, next) {
+function securityHeaders(req, res, next) {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
@@ -30,14 +30,31 @@ function securityHeaders(_req, res, next) {
       "img-src 'self' data: https://*.tile.openstreetmap.org",
       "style-src 'self' 'unsafe-inline'",
       "script-src 'self'",
-      "connect-src 'self'",
+      "connect-src 'self' https:",
       "object-src 'none'",
       "frame-ancestors 'none'",
       "base-uri 'self'",
       "form-action 'self'",
     ].join('; '),
   );
-  next();
+
+  // Allow configurable cross-origin requests when frontend is deployed separately (e.g. Netlify -> Render)
+  const allowedOrigin = (process.env.CORS_ORIGIN || '*').trim();
+  const reqOrigin = req.headers.origin;
+  if (allowedOrigin === '*' && reqOrigin) {
+    res.setHeader('Access-Control-Allow-Origin', reqOrigin);
+    res.setHeader('Vary', 'Origin');
+  } else if (allowedOrigin && allowedOrigin !== '*') {
+    res.setHeader('Access-Control-Allow-Origin', allowedOrigin);
+    res.setHeader('Vary', 'Origin');
+  }
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, PUT, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Edit-Token');
+
+  if (req.method === 'OPTIONS') {
+    return res.status(204).end();
+  }
+  return next();
 }
 
 /**
@@ -93,14 +110,18 @@ export function createApp(options = {}) {
 
   // Return 404 JSON for unknown API routes
   app.use('/api', (_req, res) => {
-    res.status(404).json({ error: 'API endpoint not found.' });
+    res.status(404).json({ ok: false, error: 'API endpoint not found.' });
   });
 
   // Global error handler
   app.use((err, _req, res, _next) => {
     console.error('[Server Error]', err?.message || err);
+    if (err?.type === 'entity.parse.failed') {
+      return res.status(400).json({ ok: false, error: 'Invalid JSON request body.' });
+    }
     const status = Number.isInteger(err?.status) ? err.status : 500;
-    res.status(status).json({
+    return res.status(status).json({
+      ok: false,
       error:
         status < 500
           ? err.message

@@ -28,10 +28,50 @@ const state = {
   lastFailedRetryAction: null,
   cameraStream: null,
   itemFilterState: {
-    lost: { search: '', category: 'All', status: 'all' },
-    found: { search: '', category: 'All', status: 'all' },
+    lost: { search: '', category: 'All', status: 'all', urgentOnly: false },
+    found: { search: '', category: 'All', status: 'all', urgentOnly: false },
   },
 };
+
+const EDIT_TOKENS_STORAGE_KEY = 'lfd_edit_tokens_v1';
+
+function getConfiguredApiBase() {
+  const winBase = typeof window.API_BASE_URL === 'string' ? window.API_BASE_URL.trim() : '';
+  const metaBase = document.querySelector('meta[name="api-base-url"]')?.getAttribute('content')?.trim() || '';
+  return (winBase || metaBase).replace(/\/+$/, '');
+}
+
+function buildApiUrl(path) {
+  if (!path.startsWith('/')) return path;
+  const base = getConfiguredApiBase();
+  return base ? `${base}${path}` : path;
+}
+
+function loadEditTokensMap() {
+  try {
+    const raw = localStorage.getItem(EDIT_TOKENS_STORAGE_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveEditTokenForItem(itemId, token) {
+  if (!itemId || !token) return;
+  try {
+    const map = loadEditTokensMap();
+    map[itemId] = token;
+    localStorage.setItem(EDIT_TOKENS_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function getEditTokenForItem(itemId) {
+  if (!itemId) return '';
+  const map = loadEditTokensMap();
+  return typeof map[itemId] === 'string' ? map[itemId] : '';
+}
 
 const els = {
   emailStatusPill: document.getElementById('email-status-pill'),
@@ -50,12 +90,14 @@ const els = {
   lostSearch: document.getElementById('lost-search'),
   lostFilterCategory: document.getElementById('lost-filter-category'),
   lostFilterStatus: document.getElementById('lost-filter-status'),
+  lostFilterUrgent: document.getElementById('lost-filter-urgent'),
   lostListCount: document.getElementById('lost-list-count'),
   lostSelectorList: document.getElementById('lost-selector-list'),
   lostComparisonStage: document.getElementById('lost-comparison-stage'),
   foundSearch: document.getElementById('found-search'),
   foundFilterCategory: document.getElementById('found-filter-category'),
   foundFilterStatus: document.getElementById('found-filter-status'),
+  foundFilterUrgent: document.getElementById('found-filter-urgent'),
   foundListCount: document.getElementById('found-list-count'),
   foundSelectorList: document.getElementById('found-selector-list'),
   foundComparisonStage: document.getElementById('found-comparison-stage'),
@@ -91,14 +133,17 @@ const els = {
   photoPreviewGrid: document.getElementById('photo-preview-grid'),
   clearImageBtn: document.getElementById('clear-image-btn'),
   verifyIdInput: document.getElementById('verify-id-input'),
+  itemUrgentInput: document.getElementById('item-urgent'),
   toastContainer: document.getElementById('toast-container'),
   formFeedback: document.getElementById('form-feedback'),
   submitItemBtn: document.getElementById('submit-item-btn'),
   matchesList: document.getElementById('matches-list'),
   itemsList: document.getElementById('items-list'),
   notificationsList: document.getElementById('notifications-list'),
+  overviewSearch: document.getElementById('overview-search'),
   filterType: document.getElementById('filter-type'),
   filterCategory: document.getElementById('filter-category'),
+  filterUrgent: document.getElementById('filter-urgent'),
   verifyModal: document.getElementById('verify-modal'),
   verifyModalSubtitle: document.getElementById('verify-modal-subtitle'),
   verifyContext: document.getElementById('verify-match-context'),
@@ -142,6 +187,7 @@ const els = {
   editItemEmail: document.getElementById('edit-item-email'),
   editItemPhone: document.getElementById('edit-item-phone'),
   editItemVerificationId: document.getElementById('edit-item-verification-id'),
+  editItemUrgent: document.getElementById('edit-item-urgent'),
   editItemImages: document.getElementById('edit-item-images'),
   editPhotoCountLabel: document.getElementById('edit-photo-count-label'),
   editPhotoPreviewGrid: document.getElementById('edit-photo-preview-grid'),
@@ -268,12 +314,13 @@ async function fetchJson(url, options = {}) {
   const method = String(options.method || 'GET').toUpperCase();
   const maxAttempts = method === 'GET' ? 2 : 1;
   const TIMEOUT_MS = 20000;
+  const resolvedUrl = buildApiUrl(url);
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     const controller = new AbortController();
     const timerId = setTimeout(() => controller.abort(), TIMEOUT_MS);
     try {
-      const res = await fetch(url, { ...options, signal: controller.signal });
+      const res = await fetch(resolvedUrl, { ...options, signal: controller.signal });
       clearTimeout(timerId);
       const contentType = res.headers.get('content-type') || '';
       const data = contentType.includes('application/json')
@@ -287,10 +334,14 @@ async function fetchJson(url, options = {}) {
 
       if (res.status === 502 || res.status === 503 || res.status === 504) {
         if (attempt < maxAttempts) {
-          await new Promise((r) => setTimeout(r, 450));
+          showRetryBanner(
+            `Backend server is waking up (${res.status}). Retrying automatically...`,
+            null,
+          );
+          await new Promise((r) => setTimeout(r, 900));
           continue;
         }
-        const retryMsg = `Server temporarily unavailable (${res.status}). Your form data is safe — please click Retry.`;
+        const retryMsg = `Backend service is waking up or temporarily unreachable (${res.status}). Your form data is safe — please click Retry in a moment.`;
         showRetryBanner(retryMsg, () => fetchJson(url, options));
         throw new Error(retryMsg);
       }
@@ -306,12 +357,12 @@ async function fetchJson(url, options = {}) {
       const isTimeout = err?.name === 'AbortError';
       const isNetworkError = err?.name === 'TypeError' || isTimeout;
       if (isNetworkError && attempt < maxAttempts) {
-        await new Promise((r) => setTimeout(r, 450));
+        await new Promise((r) => setTimeout(r, 700));
         continue;
       }
       if (isNetworkError) {
         const msg = isTimeout
-          ? 'Request timed out while waiting for the server. Please check your connection and click Retry.'
+          ? 'Server wake-up timed out. Please check your connection and click Retry.'
           : 'Network error — could not reach the server. Please check your connection and click Retry.';
         showRetryBanner(msg, () => fetchJson(url, options));
         throw new Error(msg);
@@ -526,9 +577,13 @@ async function loadHealth() {
 async function loadAllData() {
   const typeFilter = els.filterType.value;
   const catFilter = els.filterCategory.value;
+  const urgentFilter = Boolean(els.filterUrgent?.checked);
+  const searchFilter = (els.overviewSearch?.value || '').trim();
   const itemQuery = new URLSearchParams();
   if (typeFilter !== 'all') itemQuery.set('type', typeFilter);
   if (catFilter !== 'All') itemQuery.set('category', catFilter);
+  if (urgentFilter) itemQuery.set('urgent', 'true');
+  if (searchFilter) itemQuery.set('search', searchFilter);
 
   try {
     const [allItemsRes, filteredItemsRes, matchesRes, notifRes] = await Promise.all([
@@ -655,6 +710,36 @@ function buildItemMedia(item) {
   return gallery;
 }
 
+function buildMatchBreakdownBox(match) {
+  const b = match?.matchBreakdown;
+  if (!b) return null;
+
+  const box = createEl('div', 'match-breakdown-box');
+  box.appendChild(createEl('div', 'pakka-section-label', 'Why It Matched — Transparent Signals'));
+
+  const list = createEl('ul', 'breakdown-list');
+  const rows = [
+    ['Category', b.categoryMatch?.label],
+    ['Location', b.locationCloseness?.label],
+    ['Time', b.timeProximity?.label],
+    ['Keywords', b.keywordOverlap?.label],
+    ['Attributes', b.attributeMatch?.label],
+  ];
+  if (b.integrityPenalty && b.integrityPenalty < 0) {
+    rows.push(['Safety Flag Penalty', `${b.integrityPenalty} pts (score capped for review)`]);
+  }
+
+  for (const [label, value] of rows) {
+    if (!value) continue;
+    const li = createEl('li', 'breakdown-row');
+    li.appendChild(createEl('span', 'breakdown-key', label));
+    li.appendChild(createEl('span', 'breakdown-val', value));
+    list.appendChild(li);
+  }
+  box.appendChild(list);
+  return box;
+}
+
 function buildConfidenceBlock(match, rankIndex) {
   const wrap = createEl('div', 'pakka-match-top');
 
@@ -711,6 +796,7 @@ function renderDedicatedView(itemType) {
   const filtered = itemsOfType.filter((item) => {
     if (filters.category !== 'All' && item.category !== filters.category) return false;
     if (filters.status !== 'all' && item.status !== filters.status) return false;
+    if (filters.urgentOnly && !item.isUrgentEssential) return false;
     if (searchTerm) {
       const haystack = `${item.title} ${item.location} ${item.description} ${item.category}`.toLowerCase();
       if (!haystack.includes(searchTerm)) return false;
@@ -772,6 +858,9 @@ function renderDedicatedView(itemType) {
     } else {
       top.appendChild(createEl('span', 'badge', 'No Matches'));
     }
+    if (item.isUrgentEssential) {
+      top.appendChild(createEl('span', 'badge badge-urgent', 'Urgent Essential'));
+    }
     if (item.flagged) {
       top.appendChild(createEl('span', 'badge badge-flagged', 'Flagged'));
     }
@@ -829,6 +918,9 @@ function renderPakkaPakkanaStage(stageEl, selectedItem) {
       selectedItem.status === 'recovered' ? 'Recovered' : 'Open Report',
     ),
   );
+  if (selectedItem.isUrgentEssential) {
+    primaryHeader.appendChild(createEl('span', 'badge badge-urgent', 'Urgent Essential'));
+  }
   if (selectedItem.flagged) {
     primaryHeader.appendChild(createEl('span', 'badge badge-flagged', 'Flagged Report'));
   }
@@ -1000,6 +1092,11 @@ function renderPakkaPakkanaStage(stageEl, selectedItem) {
       reasonBox.appendChild(document.createTextNode(match.reasoning));
       card.appendChild(reasonBox);
 
+      const breakdownBox = buildMatchBreakdownBox(match);
+      if (breakdownBox) {
+        card.appendChild(breakdownBox);
+      }
+
       const matchFlagBanner = buildFlagWarningBanner(match, 'Match Safety Caution');
       if (matchFlagBanner) {
         card.appendChild(matchFlagBanner);
@@ -1120,6 +1217,11 @@ function renderMatches() {
     card.appendChild(pairGrid);
 
     card.appendChild(createEl('p', 'match-reasoning', match.reasoning));
+
+    const breakdownBox = buildMatchBreakdownBox(match);
+    if (breakdownBox) {
+      card.appendChild(breakdownBox);
+    }
 
     const matchFlagBanner = buildFlagWarningBanner(match, 'Integrity & Fraud Caution');
     if (matchFlagBanner) {
@@ -1248,6 +1350,89 @@ function buildVerifiedCoordinationBox(match) {
   meetupInfo.appendChild(actions);
   box.appendChild(meetupInfo);
 
+  const handover = match.handover || {
+    code: vr.handoverCode || vr.recoveryCode || 'Verified',
+    status: 'awaiting_handover',
+    ownerConfirmed: false,
+    finderConfirmed: false,
+  };
+  const handoverBox = createEl('div', 'handover-panel');
+  const handoverHeader = createEl('div', 'handover-header');
+  handoverHeader.appendChild(
+    createEl('strong', '', `Safe Handover Code: ${handover.code || vr.recoveryCode || 'Verified'}`),
+  );
+  if (handover.status === 'completed') {
+    handoverHeader.appendChild(
+      createEl('span', 'badge badge-recovered', 'Handover Completed (Both Confirmed)'),
+    );
+  } else {
+    handoverHeader.appendChild(
+      createEl(
+        'span',
+        'badge badge-info',
+        `Owner: ${handover.ownerConfirmed ? 'Confirmed' : 'Pending'} • Finder: ${handover.finderConfirmed ? 'Confirmed' : 'Pending'}`,
+      ),
+    );
+  }
+  handoverBox.appendChild(handoverHeader);
+
+  if (handover.status !== 'completed') {
+    const controls = createEl('div', 'handover-controls');
+    const codeInput = createEl('input');
+    codeInput.type = 'text';
+    codeInput.maxLength = 16;
+    codeInput.value = handover.code || vr.recoveryCode || '';
+    codeInput.placeholder = 'Enter handover code';
+    codeInput.setAttribute('aria-label', 'Handover confirmation code');
+    controls.appendChild(codeInput);
+
+    const submitHandover = async (role, btnEl) => {
+      const code = codeInput.value.trim();
+      if (!code) {
+        showToast('Handover Code Required', 'Enter the handover or recovery code.', 'warning');
+        return;
+      }
+      const origLabel = btnEl.textContent;
+      btnEl.disabled = true;
+      btnEl.textContent = 'Confirming...';
+      try {
+        const res = await fetchJson(`/api/matches/${encodeURIComponent(match.id)}/handover`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ role, code }),
+        });
+        showToast(
+          res.completed ? 'Handover Completed' : 'Confirmation Recorded',
+          res.completed
+            ? 'Both parties confirmed physical handover cleanly!'
+            : `${role === 'owner' ? 'Owner' : 'Finder'} confirmation saved. Awaiting second party.`,
+          'success',
+        );
+        await loadAllData();
+      } catch (err) {
+        showToast('Handover Error', err.message, 'error');
+      } finally {
+        btnEl.disabled = false;
+        btnEl.textContent = origLabel;
+      }
+    };
+
+    if (!handover.ownerConfirmed) {
+      const ownerBtn = createEl('button', 'btn btn-secondary btn-small', 'Confirm as Owner');
+      ownerBtn.type = 'button';
+      ownerBtn.addEventListener('click', (evt) => submitHandover('owner', evt.currentTarget));
+      controls.appendChild(ownerBtn);
+    }
+    if (!handover.finderConfirmed) {
+      const finderBtn = createEl('button', 'btn btn-secondary btn-small', 'Confirm as Finder');
+      finderBtn.type = 'button';
+      finderBtn.addEventListener('click', (evt) => submitHandover('finder', evt.currentTarget));
+      controls.appendChild(finderBtn);
+    }
+    handoverBox.appendChild(controls);
+  }
+  box.appendChild(handoverBox);
+
   return box;
 }
 
@@ -1259,6 +1444,9 @@ function buildPairBox(label, item, badgeClass) {
   }
   const top = createEl('div', 'pair-box-top');
   top.appendChild(createEl('span', `badge ${badgeClass}`, label));
+  if (item.isUrgentEssential) {
+    top.appendChild(createEl('span', 'badge badge-urgent', 'Urgent Essential'));
+  }
   if (item.flagged) {
     top.appendChild(createEl('span', 'badge badge-flagged', 'Flagged'));
   }
@@ -1313,6 +1501,9 @@ function renderItems() {
         item.status === 'recovered' ? 'Recovered' : item.category,
       ),
     );
+    if (item.isUrgentEssential) {
+      top.appendChild(createEl('span', 'badge badge-urgent', 'Urgent Essential'));
+    }
     if (item.flagged) {
       top.appendChild(createEl('span', 'badge badge-flagged', 'Flagged'));
     }
@@ -1819,7 +2010,7 @@ els.btnReportFound.addEventListener('click', () => {
   navigateTo('report', { reportType: 'found' });
 });
 
-function bindDedicatedFilters(itemType, searchEl, categoryEl, statusEl) {
+function bindDedicatedFilters(itemType, searchEl, categoryEl, statusEl, urgentEl) {
   searchEl.addEventListener('input', () => {
     state.itemFilterState[itemType].search = searchEl.value;
     renderDedicatedView(itemType);
@@ -1832,10 +2023,26 @@ function bindDedicatedFilters(itemType, searchEl, categoryEl, statusEl) {
     state.itemFilterState[itemType].status = statusEl.value;
     renderDedicatedView(itemType);
   });
+  urgentEl?.addEventListener('change', () => {
+    state.itemFilterState[itemType].urgentOnly = Boolean(urgentEl.checked);
+    renderDedicatedView(itemType);
+  });
 }
 
-bindDedicatedFilters('lost', els.lostSearch, els.lostFilterCategory, els.lostFilterStatus);
-bindDedicatedFilters('found', els.foundSearch, els.foundFilterCategory, els.foundFilterStatus);
+bindDedicatedFilters(
+  'lost',
+  els.lostSearch,
+  els.lostFilterCategory,
+  els.lostFilterStatus,
+  els.lostFilterUrgent,
+);
+bindDedicatedFilters(
+  'found',
+  els.foundSearch,
+  els.foundFilterCategory,
+  els.foundFilterStatus,
+  els.foundFilterUrgent,
+);
 
 const MAX_SELECTED_PHOTOS = 3;
 
@@ -2151,6 +2358,9 @@ els.reportForm.addEventListener('submit', async (event) => {
 
     const matchCount = result.matchesFound?.length || 0;
     const newItem = result.item;
+    if (newItem?.id && result.editToken) {
+      saveEditTokenForItem(newItem.id, result.editToken);
+    }
     if (newItem?.type === 'lost') {
       state.selectedLostId = newItem.id;
     } else if (newItem?.type === 'found') {
@@ -2481,6 +2691,9 @@ function openEditModal(item, triggerEl) {
   els.editItemVerificationId.placeholder = item.maskedVerificationId
     ? `Leave blank to keep ${item.maskedVerificationId}`
     : 'Optional masked Aadhar / Campus ID';
+  if (els.editItemUrgent) {
+    els.editItemUrgent.checked = Boolean(item.isUrgentEssential);
+  }
   if (els.editItemImages) els.editItemImages.value = '';
 
   hideBanner(els.editItemFeedback);
@@ -2559,6 +2772,9 @@ els.editItemForm?.addEventListener('submit', async (event) => {
   if (phoneVal) formData.set('contactPhone', phoneVal);
   const verifVal = els.editItemVerificationId.value.trim();
   if (verifVal) formData.set('verificationId', verifVal);
+  if (els.editItemUrgent) {
+    formData.set('isUrgentEssential', els.editItemUrgent.checked ? 'true' : 'false');
+  }
 
   const retainedUrls = state.editPhotos
     .filter((p) => p.type === 'existing')
@@ -2573,8 +2789,11 @@ els.editItemForm?.addEventListener('submit', async (event) => {
   els.saveEditBtn.textContent = 'Saving Changes...';
 
   try {
+    const editToken = getEditTokenForItem(state.activeEditItemId);
+    const headers = editToken ? { 'x-edit-token': editToken } : {};
     const res = await fetchJson(`/api/items/${encodeURIComponent(state.activeEditItemId)}`, {
       method: 'PATCH',
+      headers,
       body: formData,
     });
     showToast(
@@ -2621,6 +2840,12 @@ els.apiRetryDismissBtn?.addEventListener('click', hideRetryBanner);
 
 els.filterType.addEventListener('change', loadAllData);
 els.filterCategory.addEventListener('change', loadAllData);
+els.filterUrgent?.addEventListener('change', loadAllData);
+let overviewSearchTimer = null;
+els.overviewSearch?.addEventListener('input', () => {
+  clearTimeout(overviewSearchTimer);
+  overviewSearchTimer = setTimeout(loadAllData, 180);
+});
 
 els.resetDemoBtn.addEventListener('click', async () => {
   els.resetDemoBtn.disabled = true;

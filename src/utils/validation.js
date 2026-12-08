@@ -146,7 +146,7 @@ export function sanitizeAndMaskVerificationId(rawId) {
   if (maskedAadharMatch) {
     return {
       valid: true,
-      maskedId: `Aadhar •••• •••• ${maskedAadharMatch[1]}`,
+      maskedId: `XXXX-XXXX-${maskedAadharMatch[1]}`,
       idType: 'aadhar-last4',
     };
   }
@@ -157,14 +157,14 @@ export function sanitizeAndMaskVerificationId(rawId) {
       const last4 = digitsOnly.slice(-4);
       return {
         valid: true,
-        maskedId: `Aadhar •••• •••• ${last4}`,
+        maskedId: `XXXX-XXXX-${last4}`,
         idType: 'aadhar-last4',
       };
     }
     return {
       valid: false,
       error:
-        'Aadhar verification ID must be either the last 4 digits or a 12-digit Aadhar (automatically masked to last 4 digits).',
+        'Aadhar verification ID must be either the last 4 digits, masked XXXX-XXXX-1234, or a 12-digit Aadhar (automatically masked to XXXX-XXXX-1234).',
     };
   }
 
@@ -284,6 +284,21 @@ export function validateItemPayload(body) {
     return { valid: false, errors };
   }
 
+  const urgentKeywords = [
+    'id card', 'student id', 'passport', 'license', 'aadhar', 'wallet',
+    'purse', 'keys', 'keychain', 'medication', 'medicine', 'insulin', 'inhaler',
+  ];
+  const combinedUrgentText = `${title} ${description}`.toLowerCase();
+  const autoUrgent =
+    category === 'ID Card' ||
+    category === 'Wallet' ||
+    urgentKeywords.some((kw) => combinedUrgentText.includes(kw));
+  const rawUrgent = raw.isUrgentEssential ?? raw.urgent;
+  const isUrgentEssential =
+    rawUrgent === false || rawUrgent === 'false'
+      ? false
+      : Boolean(rawUrgent === true || rawUrgent === 'true' || rawUrgent === 'on' || autoUrgent);
+
   return {
     valid: true,
     data: {
@@ -295,6 +310,7 @@ export function validateItemPayload(body) {
       timestamp: parsedDate.toISOString(),
       contactEmail,
       contactPhone: rawPhone || '',
+      isUrgentEssential,
       maskedVerificationId: verificationIdCheck.valid
         ? verificationIdCheck.maskedId
         : null,

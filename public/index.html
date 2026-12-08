@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="api-base-url" content="" />
   <title>PS 01: The Lost &amp; Found Detective — AI Campus Recovery</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
@@ -132,6 +133,10 @@
               <option value="open">Open Only</option>
               <option value="recovered">Recovered Only</option>
             </select>
+            <label for="lost-filter-urgent" class="urgent-filter-toggle">
+              <input id="lost-filter-urgent" type="checkbox" />
+              <span>Urgent Essentials Only</span>
+            </label>
           </div>
         </div>
       </div>
@@ -201,6 +206,10 @@
               <option value="open">Open Only</option>
               <option value="recovered">Recovered Only</option>
             </select>
+            <label for="found-filter-urgent" class="urgent-filter-toggle">
+              <input id="found-filter-urgent" type="checkbox" />
+              <span>Urgent Essentials Only</span>
+            </label>
           </div>
         </div>
       </div>
@@ -460,6 +469,13 @@
           </div>
         </div>
 
+        <div class="form-field">
+          <label for="item-urgent" class="urgent-checkbox-label">
+            <input id="item-urgent" name="isUrgentEssential" type="checkbox" value="true" />
+            <span>Mark as Urgent Essential (ID Cards, Keys, Wallets, Medical Items)</span>
+          </label>
+        </div>
+
         <div id="form-feedback" class="feedback-banner" role="status" aria-live="polite" hidden></div>
 
         <button id="submit-item-btn" type="submit" class="btn btn-primary btn-full">
@@ -493,6 +509,14 @@
             </p>
           </div>
           <div class="filters-row">
+            <label for="overview-search" class="sr-only">Search campus board</label>
+            <input
+              id="overview-search"
+              type="search"
+              placeholder="Search items by keyword or area..."
+              autocomplete="off"
+              class="overview-search-input"
+            />
             <label for="filter-type" class="sr-only">Filter by report type</label>
             <select id="filter-type" aria-label="Filter items by report type">
               <option value="all">All Types</option>
@@ -510,6 +534,11 @@
               <option value="Accessories">Accessories</option>
               <option value="Other">Other</option>
             </select>
+
+            <label for="filter-urgent" class="urgent-filter-toggle">
+              <input id="filter-urgent" type="checkbox" />
+              <span>Urgent Essentials</span>
+            </label>
           </div>
         </div>
 
@@ -802,6 +831,13 @@
           </div>
           <input id="edit-item-images" name="images" type="file" accept="image/jpeg,image/png" multiple />
           <div id="edit-photo-preview-grid" class="photo-preview-grid"></div>
+        </div>
+
+        <div class="form-field">
+          <label for="edit-item-urgent" class="urgent-checkbox-label">
+            <input id="edit-item-urgent" name="isUrgentEssential" type="checkbox" value="true" />
+            <span>Mark as Urgent Essential (ID Cards, Keys, Wallets, Medical Items)</span>
+          </label>
         </div>
 
         <div id="edit-item-feedback" class="feedback-banner" role="status" aria-live="polite" hidden></div>

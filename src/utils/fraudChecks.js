@@ -384,9 +384,17 @@ export function applyMatchFraudGuard(comparison, lostItem, foundItem) {
   );
   const keepQuestions = guardedScore >= MATCH_CONFIDENCE_THRESHOLD;
 
+  const nextBreakdown = comparison.matchBreakdown
+    ? {
+        ...comparison.matchBreakdown,
+        integrityPenalty: -penalty,
+      }
+    : undefined;
+
   return {
     ...comparison,
     confidenceScore: guardedScore,
+    matchBreakdown: nextBreakdown,
     reasoning: `Caution (score penalized & capped at ${cap}%): ${reasons.join(' | ')}. ${comparison.reasoning}`.slice(
       0,
       600,

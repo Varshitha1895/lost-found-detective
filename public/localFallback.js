@@ -71,11 +71,11 @@ function maskVerificationId(rawId) {
   if (!clean) return null;
   const digits = clean.replace(/[\s-]/g, '');
   if (/^\d{4}$/.test(digits) || /^\d{12}$/.test(digits)) {
-    return `Aadhar •••• •••• ${digits.slice(-4)}`;
+    return `XXXX-XXXX-${digits.slice(-4)}`;
   }
   const maskedMatch = clean.match(/(\d{4})$/);
   if (/^[xX*]+[\s-]?[xX*]*[\s-]?\d{4}$/.test(clean) && maskedMatch) {
-    return `Aadhar •••• •••• ${maskedMatch[1]}`;
+    return `XXXX-XXXX-${maskedMatch[1]}`;
   }
   const compact = clean.replace(/[^a-zA-Z0-9]/g, '');
   if (compact.length < 4) return null;
@@ -316,6 +316,8 @@ function toPublicItem(item) {
     maskedContact: maskEmail(item.contactEmail),
     maskedPhone: maskPhone(item.contactPhone),
     maskedVerificationId: item.maskedVerificationId || null,
+    isUrgentEssential: Boolean(item.isUrgentEssential || item.category === 'ID Card' || item.category === 'Wallet'),
+    handoverCompleted: Boolean(item.handoverCompleted),
     imageDataUrl: item.imageDataUrl || null,
     imageDataUrls: Array.isArray(item.imageDataUrls) && item.imageDataUrls.length > 0
       ? item.imageDataUrls
@@ -342,6 +344,7 @@ function toPublicMatch(db, match) {
     confidenceScore: match.confidenceScore,
     reasoning: match.reasoning,
     matchingAttributes: match.matchingAttributes || [],
+    matchBreakdown: match.matchBreakdown || null,
     verificationQuestions: match.verificationQuestions || [],
     flagged: Boolean(match.flagged || lost?.flagged || found?.flagged),
     flagReasons: match.flagReasons || [],
@@ -350,6 +353,7 @@ function toPublicMatch(db, match) {
     status: match.status,
     verificationResult: match.verificationResult || null,
     meetupSpot: match.meetupSpot || null,
+    handover: match.handover || null,
     createdAt: match.createdAt,
   };
 }
@@ -520,11 +524,22 @@ export async function handleLocalFallback(url, options = {}) {
   if (path === '/api/items' && method === 'GET') {
     const type = parsedUrl.searchParams.get('type');
     const category = parsedUrl.searchParams.get('category');
+    const urgent = parsedUrl.searchParams.get('urgent') === 'true';
+    const search = (parsedUrl.searchParams.get('search') || '').trim().toLowerCase();
     const items = db.items
-      .filter((i) => (!type || i.type === type) && (!category || category === 'All' || i.category === category))
+      .filter((i) => {
+        if (type && type !== 'all' && i.type !== type) return false;
+        if (category && category !== 'All' && i.category !== category) return false;
+        if (urgent && !(i.isUrgentEssential || i.category === 'ID Card' || i.category === 'Wallet')) return false;
+        if (search) {
+          const hay = `${i.title} ${i.location} ${i.category}`.toLowerCase();
+          if (!hay.includes(search)) return false;
+        }
+        return true;
+      })
       .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
       .map(toPublicItem);
-    return { items, stats: getStats(db) };
+    return { ok: true, items, stats: getStats(db) };
   }
 
   if (path === '/api/items' && method === 'POST') {
@@ -556,11 +571,14 @@ export async function handleLocalFallback(url, options = {}) {
     const color = COLOR_WORDS.find((c) => combined.includes(c)) || 'Unspecified';
     const brand = BRAND_WORDS.find((b) => combined.includes(b)) || 'Unbranded';
 
+    const editToken = `local-edit-${Math.random().toString(36).slice(2, 12)}`;
     const newItem = {
       id: `item-${type}-${Math.random().toString(36).slice(2, 10)}`,
+      editToken,
       type,
       title,
       category,
+      isUrgentEssential: fd.get('isUrgentEssential') === 'true' || category === 'ID Card' || category === 'Wallet',
       description,
       publicSummary: type === 'found'
         ? `${category} item recovered near ${maskLocation(location)}. Subtle details secured for verification.`
@@ -603,8 +621,10 @@ export async function handleLocalFallback(url, options = {}) {
     saveLocalDb(db);
 
     return {
+      ok: true,
       message: `${type === 'lost' ? 'Lost' : 'Found'} item reported and saved.`,
       item: toPublicItem(newItem),
+      editToken,
       analysisMode: 'browser-fallback',
       matchesFound: createdMatches.map((m) => toPublicMatch(db, m)),
       emailStatus: 'mock_sent',
@@ -718,6 +738,10 @@ export async function handleLocalFallback(url, options = {}) {
     Object.assign(item, {
       title,
       category,
+      isUrgentEssential:
+        readVal('isUrgentEssential') !== undefined
+          ? readVal('isUrgentEssential') === 'true'
+          : Boolean(item.isUrgentEssential),
       description,
       publicSummary: item.type === 'found'
         ? `${category} item recovered near ${maskLocation(location)}. Subtle details secured for verification.`
@@ -812,7 +836,17 @@ export async function handleLocalFallback(url, options = {}) {
       return { approved: false, match: toPublicMatch(db, match), evaluation: match.verificationResult, stats: getStats(db) };
     }
     const code = `REC-${Math.random().toString(16).slice(2, 8).toUpperCase()}`;
+    const handoverCode = `HND-${Math.random().toString(16).slice(2, 6).toUpperCase()}`;
     match.status = 'verified';
+    match.handover = {
+      code: handoverCode,
+      status: 'awaiting_handover',
+      ownerConfirmed: false,
+      finderConfirmed: false,
+      ownerConfirmedAt: null,
+      finderConfirmedAt: null,
+      completedAt: null,
+    };
     if (found) found.status = 'recovered';
     if (lost) lost.status = 'recovered';
     match.verificationResult = {
@@ -820,6 +854,7 @@ export async function handleLocalFallback(url, options = {}) {
       score,
       reasoning: `Ownership verified (${passed}/3 identifying details confirmed).`,
       recoveryCode: code,
+      handoverCode,
       handoffContact: found?.contactEmail,
       handoffPhone: found?.contactPhone || null,
       ownerContact: lost?.contactEmail || null,
@@ -868,6 +903,30 @@ export async function handleLocalFallback(url, options = {}) {
     };
     saveLocalDb(db);
     return { match: toPublicMatch(db, match), meetupSpot: match.meetupSpot, emailStatus: 'mock_sent', stats: getStats(db) };
+  }
+
+  if (path.startsWith('/api/matches/') && path.endsWith('/handover') && method === 'POST') {
+    const id = decodeURIComponent(path.slice('/api/matches/'.length, -'/handover'.length));
+    const match = db.matches.find((m) => m.id === id);
+    if (!match || match.status !== 'verified') throw new Error('Match must be verified first.');
+    const body = JSON.parse(options.body || '{}');
+    const role = String(body.role || '').toLowerCase();
+    const code = String(body.code || '').trim().toUpperCase();
+    if (role !== 'owner' && role !== 'finder') throw new Error('Role must be owner or finder.');
+    const expectedHnd = String(match.handover?.code || '').toUpperCase();
+    const expectedRec = String(match.verificationResult?.recoveryCode || '').toUpperCase();
+    if (!code || (code !== expectedHnd && code !== expectedRec)) {
+      throw new Error('Invalid handover or recovery code.');
+    }
+    if (!match.handover) {
+      match.handover = { code: expectedHnd || expectedRec, status: 'awaiting_handover', ownerConfirmed: false, finderConfirmed: false };
+    }
+    if (role === 'owner') match.handover.ownerConfirmed = true;
+    else match.handover.finderConfirmed = true;
+    const completed = Boolean(match.handover.ownerConfirmed && match.handover.finderConfirmed);
+    match.handover.status = completed ? 'completed' : 'partial_confirmed';
+    saveLocalDb(db);
+    return { ok: true, completed, handover: match.handover, match: toPublicMatch(db, match), emailStatus: 'mock_sent', stats: getStats(db) };
   }
 
   throw new Error('Request failed (404)');

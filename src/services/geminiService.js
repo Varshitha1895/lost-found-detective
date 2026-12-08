@@ -92,6 +92,122 @@ function jaccardSimilarity(tokensA, tokensB) {
   return union === 0 ? 0 : intersection / union;
 }
 
+function computeHaversineKm(c1, c2) {
+  if (!c1 || !c2 || !Number.isFinite(c1.latitude) || !Number.isFinite(c2.latitude)) {
+    return null;
+  }
+  const toRad = (deg) => (deg * Math.PI) / 180;
+  const R = 6371;
+  const dLat = toRad(c2.latitude - c1.latitude);
+  const dLon = toRad(c2.longitude - c1.longitude);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(c1.latitude)) *
+      Math.cos(toRad(c2.latitude)) *
+      Math.sin(dLon / 2) ** 2;
+  const d = 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return Math.round(d * 100) / 100;
+}
+
+function buildMatchBreakdown(lostItem, foundItem) {
+  const categoryMatched = lostItem.category === foundItem.category;
+
+  const lostTokens = tokenize(`${lostItem.title} ${lostItem.description}`);
+  const foundTokens = tokenize(`${foundItem.title} ${foundItem.description}`);
+  const foundTokenSet = new Set(foundTokens);
+  const matchedKeywords = [...new Set(lostTokens.filter((t) => foundTokenSet.has(t)))].slice(0, 6);
+  const textSim = jaccardSimilarity(lostTokens, foundTokens);
+
+  const locSim = jaccardSimilarity(
+    tokenize(lostItem.location),
+    tokenize(foundItem.location),
+  );
+  const distanceKm = computeHaversineKm(lostItem.coordinates, foundItem.coordinates);
+  let locationScore = Math.round(Math.min(1, locSim * 1.5) * 14);
+  if (distanceKm !== null && distanceKm <= 0.6 && locationScore < 10) {
+    locationScore = Math.max(locationScore, 10);
+  }
+
+  const rawHoursApart =
+    Math.abs(new Date(lostItem.timestamp) - new Date(foundItem.timestamp)) /
+    (1000 * 60 * 60);
+  const hoursApart = Number.isFinite(rawHoursApart)
+    ? Math.round(rawHoursApart * 10) / 10
+    : null;
+  const timeScore =
+    hoursApart !== null && hoursApart <= 48 ? (hoursApart <= 4 ? 10 : 5) : 0;
+
+  const lostColor = lostItem.attributes?.primaryColor?.toLowerCase();
+  const foundColor = foundItem.attributes?.primaryColor?.toLowerCase();
+  const colorMatched = Boolean(
+    lostColor &&
+      foundColor &&
+      lostColor !== 'unspecified' &&
+      (lostColor.includes(foundColor) || foundColor.includes(lostColor)),
+  );
+  const lostBrand = lostItem.attributes?.brand?.toLowerCase();
+  const foundBrand = foundItem.attributes?.brand?.toLowerCase();
+  const brandMatched = Boolean(
+    lostBrand &&
+      foundBrand &&
+      lostBrand !== 'unbranded' &&
+      lostBrand === foundBrand,
+  );
+
+  return {
+    categoryMatch: {
+      matched: categoryMatched,
+      score: categoryMatched ? 28 : 0,
+      label: categoryMatched
+        ? `Exact category match (${lostItem.category})`
+        : `Cross-category (${lostItem.category} vs ${foundItem.category})`,
+    },
+    locationCloseness: {
+      score: locationScore,
+      distanceKm,
+      label:
+        distanceKm !== null
+          ? `${distanceKm <= 0.1 ? '< 0.1' : distanceKm} km apart`
+          : locSim > 0
+            ? 'Campus area wording overlaps'
+            : 'Different campus areas',
+    },
+    timeProximity: {
+      score: timeScore,
+      hoursApart,
+      label:
+        hoursApart === null
+          ? 'Time unavailable'
+          : hoursApart < 1
+            ? 'Under 1 hour apart'
+            : hoursApart <= 48
+              ? `${hoursApart}h apart`
+              : `${Math.round(hoursApart / 24)} days apart`,
+    },
+    keywordOverlap: {
+      score: Math.round(textSim * 36),
+      matchedKeywords,
+      label:
+        matchedKeywords.length > 0
+          ? `${matchedKeywords.length} shared cue(s): ${matchedKeywords.slice(0, 4).join(', ')}`
+          : 'Low descriptor overlap',
+    },
+    attributeMatch: {
+      colorMatched,
+      brandMatched,
+      score: (colorMatched ? 14 : 0) + (brandMatched ? 14 : 0),
+      label:
+        [
+          colorMatched ? `Color (${foundItem.attributes?.primaryColor})` : null,
+          brandMatched ? `Brand (${foundItem.attributes?.brand})` : null,
+        ]
+          .filter(Boolean)
+          .join(' & ') || 'No brand/color lock',
+    },
+    integrityPenalty: 0,
+  };
+}
+
 function safeParseJson(text) {
   if (!text || typeof text !== 'string') return null;
   const cleaned = text
@@ -373,6 +489,7 @@ export class GeminiService {
                 matchingAttributes: Array.isArray(parsed.matchingAttributes)
                   ? parsed.matchingAttributes.slice(0, 6).map(String)
                   : [],
+                matchBreakdown: buildMatchBreakdown(lostItem, foundItem),
                 verificationQuestions: questions,
                 expectedClues: clues,
                 aiMode: 'gemini-2.5-flash',
@@ -591,6 +708,7 @@ export class GeminiService {
             ? `Detected strong similarity across ${matchingAttributes.slice(0, 3).join(', ')}. Ready for ownership verification.`
             : `Low overlap between "${lostItem.title}" and "${foundItem.title}" across category, attributes, and campus location.`,
         matchingAttributes,
+        matchBreakdown: buildMatchBreakdown(lostItem, foundItem),
         verificationQuestions,
         expectedClues,
         aiMode: 'heuristic-fallback',

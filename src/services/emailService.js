@@ -361,4 +361,31 @@ export class EmailService {
 
     return results;
   }
+
+  async sendHandoverConfirmedAlerts({ match, lostItem, foundItem, role, completed }) {
+    const results = [];
+    const code = match.handover?.code || match.verificationResult?.recoveryCode || 'Verified';
+    const recipients = Array.from(
+      new Set([lostItem?.contactEmail, foundItem?.contactEmail].filter(Boolean)),
+    );
+    const subject = completed
+      ? `[Lost & Found Detective] Two-Party Handover Completed (${code})`
+      : `[Lost & Found Detective] Handover Confirmation Recorded (${role})`;
+    const text = completed
+      ? `Both Owner and Finder confirmed physical handover for "${foundItem?.title || 'Verified Item'}" using code ${code}. Recovery is complete!`
+      : `${role === 'owner' ? 'Owner' : 'Finder'} confirmed handover for "${foundItem?.title || 'Verified Item'}" (Code: ${code}). Awaiting the second party confirmation to finalize.`;
+
+    for (const recipient of recipients) {
+      results.push(
+        await this.sendEmail({
+          to: recipient,
+          subject,
+          text,
+          event: completed ? 'handover_completed' : 'handover_partial',
+        }),
+      );
+    }
+
+    return results;
+  }
 }

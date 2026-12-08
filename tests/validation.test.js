@@ -175,13 +175,13 @@ test('location masking, coordinate generalization, and safe Aadhar/Campus ID mas
   const fullAadhar = sanitizeAndMaskVerificationId('1234 5678 9012');
   assert.equal(fullAadhar.valid, true);
   assert.equal(fullAadhar.idType, 'aadhar-last4');
-  assert.equal(fullAadhar.maskedId, 'Aadhar •••• •••• 9012');
+  assert.equal(fullAadhar.maskedId, 'XXXX-XXXX-9012');
   assert.equal(fullAadhar.maskedId.includes('1234'), false);
 
   // Last 4 digits or masked Aadhar accepted cleanly
   const last4Aadhar = sanitizeAndMaskVerificationId('XXXX-XXXX-4321');
   assert.equal(last4Aadhar.valid, true);
-  assert.equal(last4Aadhar.maskedId, 'Aadhar •••• •••• 4321');
+  assert.equal(last4Aadhar.maskedId, 'XXXX-XXXX-4321');
 
   // Campus ID masked safely
   const campusId = sanitizeAndMaskVerificationId('STU-2026-4819');

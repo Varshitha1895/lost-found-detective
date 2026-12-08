@@ -543,6 +543,12 @@ textarea {
   border: 1px solid #f59e95;
 }
 
+.badge-urgent {
+  background: #8a4322;
+  color: #ffffff;
+  border: 1px solid #6e3216;
+}
+
 /* Match Cards */
 .cards-stack {
   display: flex;
@@ -2096,4 +2102,102 @@ a.btn {
   .radio-row {
     grid-template-columns: 1fr;
   }
+}
+
+.overview-search-input {
+  min-width: 190px;
+}
+
+.urgent-filter-toggle,
+.urgent-checkbox-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.85rem;
+  font-weight: 650;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.urgent-filter-toggle {
+  padding: 0.44rem 0.72rem;
+  border-radius: 8px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-strong);
+  white-space: nowrap;
+}
+
+.urgent-filter-toggle:has(input:checked) {
+  background: var(--accent);
+  color: #ffffff;
+  border-color: var(--accent-hover);
+}
+
+.match-breakdown-box {
+  background: var(--bg-surface-pure);
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  padding: 0.65rem 0.8rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.breakdown-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 0.35rem 0.85rem;
+}
+
+.breakdown-row {
+  display: flex;
+  flex-direction: column;
+  gap: 0.08rem;
+  font-size: 0.8rem;
+}
+
+.breakdown-key {
+  font-weight: 700;
+  color: var(--text-muted);
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.breakdown-val {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.handover-panel {
+  border-top: 1px solid var(--border-color);
+  padding-top: 0.65rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.handover-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.86rem;
+}
+
+.handover-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.handover-controls input[type='text'] {
+  width: 150px;
+  padding: 0.36rem 0.58rem;
+  font-size: 0.84rem;
 }
