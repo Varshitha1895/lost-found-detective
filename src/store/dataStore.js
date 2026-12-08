@@ -36,6 +36,37 @@ export class DataStore {
     this.notifications.push(...seed.notifications);
   }
 
+  exportState() {
+    return {
+      items: Array.from(this.items.values()),
+      matches: Array.from(this.matches.values()),
+      notifications: [...this.notifications],
+    };
+  }
+
+  importState(snapshot) {
+    if (!snapshot || typeof snapshot !== 'object') {
+      return false;
+    }
+    if (!Array.isArray(snapshot.items) || !Array.isArray(snapshot.matches)) {
+      return false;
+    }
+    this.items.clear();
+    this.matches.clear();
+    this.notifications = [];
+
+    for (const item of snapshot.items) {
+      if (item?.id) this.items.set(item.id, item);
+    }
+    for (const match of snapshot.matches) {
+      if (match?.id) this.matches.set(match.id, match);
+    }
+    if (Array.isArray(snapshot.notifications)) {
+      this.notifications.push(...snapshot.notifications);
+    }
+    return true;
+  }
+
   generateId(prefix) {
     return `${prefix}-${crypto.randomUUID().slice(0, 8)}`;
   }

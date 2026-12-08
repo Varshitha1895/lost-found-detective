@@ -1651,15 +1651,59 @@ els.openCameraBtn?.addEventListener('click', async () => {
   }
 });
 
+async function optimizeImageForUpload(file) {
+  const MAX_DIRECT_BYTES = 900 * 1024;
+  if (!file || file.size <= MAX_DIRECT_BYTES) {
+    return file;
+  }
+
+  return new Promise((resolve) => {
+    const img = new Image();
+    const objectUrl = URL.createObjectURL(file);
+    img.onload = () => {
+      URL.revokeObjectURL(objectUrl);
+      const maxDim = 1280;
+      const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(img.width * scale));
+      canvas.height = Math.max(1, Math.round(img.height * scale));
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      canvas.toBlob(
+        (blob) => {
+          if (!blob) {
+            resolve(file);
+            return;
+          }
+          const baseName = (file.name || 'photo').replace(/\.[a-z0-9]+$/i, '');
+          resolve(new File([blob], `${baseName}.jpg`, { type: 'image/jpeg' }));
+        },
+        'image/jpeg',
+        0.84,
+      );
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      resolve(file);
+    };
+    img.src = objectUrl;
+  });
+}
+
 els.snapPhotoBtn?.addEventListener('click', () => {
   if (!state.cameraStream || !els.cameraVideo.videoWidth) {
     els.cameraStatus.textContent = 'Camera feed not ready yet. Please wait or upload an image file.';
     return;
   }
 
+  const maxDim = 1280;
+  const scale = Math.min(
+    1,
+    maxDim / Math.max(els.cameraVideo.videoWidth, els.cameraVideo.videoHeight),
+  );
   const canvas = document.createElement('canvas');
-  canvas.width = els.cameraVideo.videoWidth;
-  canvas.height = els.cameraVideo.videoHeight;
+  canvas.width = Math.max(1, Math.round(els.cameraVideo.videoWidth * scale));
+  canvas.height = Math.max(1, Math.round(els.cameraVideo.videoHeight * scale));
   const ctx = canvas.getContext('2d');
   ctx.drawImage(els.cameraVideo, 0, 0, canvas.width, canvas.height);
 
@@ -1673,12 +1717,12 @@ els.snapPhotoBtn?.addEventListener('click', () => {
         type: 'image/jpeg',
       });
       els.imageInput.value = '';
-      els.imagePreview.src = canvas.toDataURL('image/jpeg', 0.88);
+      els.imagePreview.src = canvas.toDataURL('image/jpeg', 0.85);
       els.imagePreviewWrap.hidden = false;
       stopCameraStream();
     },
     'image/jpeg',
-    0.88,
+    0.85,
   );
 });
 
@@ -1709,8 +1753,10 @@ els.reportForm.addEventListener('submit', async (event) => {
   }
 
   const formData = new FormData(els.reportForm);
-  if (!els.imageInput.files?.[0] && state.capturedPhotoFile) {
-    formData.set('image', state.capturedPhotoFile);
+  const selectedFile = els.imageInput.files?.[0] || state.capturedPhotoFile;
+  if (selectedFile) {
+    const optimized = await optimizeImageForUpload(selectedFile);
+    formData.set('image', optimized);
   }
   const rawTimestamp = formData.get('timestamp');
   if (typeof rawTimestamp === 'string' && rawTimestamp) {

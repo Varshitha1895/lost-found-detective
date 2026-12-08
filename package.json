@@ -14,9 +14,11 @@
   },
   "dependencies": {
     "@google/genai": "^1.30.0",
+    "@netlify/blobs": "^11.1.12",
     "express": "^5.1.0",
     "multer": "^2.0.0",
-    "nodemailer": "^10.6.4"
+    "nodemailer": "^10.6.4",
+    "serverless-http": "^4.0.0"
   },
   "keywords": [
     "lost-and-found",
