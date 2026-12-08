@@ -177,10 +177,9 @@ export class EmailService {
   async sendMatchFoundAlerts({ lostItem, foundItem, match }) {
     const foundPublicSummary = foundItem.publicSummary || foundItem.title;
     const results = [];
-    const cautionNote =
-      lostItem?.imageFlagged || foundItem?.imageFlagged
-        ? '\nCaution: One of the attached photos was flagged for visual mismatch/suspicious content, so match confidence was penalized/capped and strict ownership verification is required.'
-        : '';
+    const cautionNote = match?.flagged || lostItem?.flagged || foundItem?.flagged
+      ? '\nCaution: One or both reports triggered safety/integrity flags, so match confidence was capped and strict ownership verification is required.'
+      : '';
 
     if (lostItem?.contactEmail) {
       const subject = `[Lost & Found Detective] ${match.confidenceScore}% Match Found for "${lostItem.title}"`;

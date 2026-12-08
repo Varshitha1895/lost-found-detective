@@ -1,5 +1,6 @@
 import { GoogleGenAI, Type } from '@google/genai';
 import { GEMINI_MODEL, MATCH_CONFIDENCE_THRESHOLD } from '../config.js';
+import { applyMatchFraudGuard, assessItemIntegrity } from '../utils/fraudChecks.js';
 import { maskLocation } from '../utils/validation.js';
 
 const COLOR_WORDS = [
@@ -69,72 +70,6 @@ const STOP_WORDS = new Set([
   'small',
   'large',
 ]);
-
-const SUSPICIOUS_FILENAME_TERMS = [
-  'stock',
-  'shutterstock',
-  'istock',
-  'getty',
-  'dreamstime',
-  'depositphotos',
-  'freepik',
-  'unsplash',
-  'pexels',
-  'watermark',
-  'placeholder',
-  'dummy',
-  'fake',
-  'meme',
-  'avatar',
-  'sample',
-  'random',
-  'blank',
-  'test-fake',
-];
-
-const UNRELATED_SUBJECT_TERMS = [
-  'cat',
-  'kitten',
-  'dog',
-  'puppy',
-  'bird',
-  'animal',
-  'pizza',
-  'burger',
-  'food',
-  'banana',
-  'coffee',
-  'selfie',
-  'portrait',
-  'car',
-  'truck',
-  'bicycle',
-  'sunset',
-  'mountain',
-  'beach',
-  'ocean',
-  'flower',
-  'tree',
-  'cartoon',
-  'anime',
-  'shoe',
-  'sneaker',
-  'sofa',
-  'chair',
-  'guitar',
-  'qrcode',
-  'receipt',
-];
-
-const CATEGORY_HINTS = {
-  Electronics: ['laptop', 'macbook', 'dell', 'phone', 'iphone', 'earbud', 'earbuds', 'airpods', 'headphone', 'sony', 'charger', 'mouse', 'tablet', 'ipad', 'calculator', 'camera', 'watch', 'electronic', 'sleeve', 'backpack', 'bag'],
-  'ID Card': ['id', 'card', 'badge', 'lanyard', 'student', 'pass', 'license'],
-  Wallet: ['wallet', 'purse', 'cardholder', 'bifold', 'clutch', 'money'],
-  Books: ['book', 'textbook', 'notebook', 'binder', 'journal', 'novel'],
-  Accessories: ['bag', 'backpack', 'kanken', 'bottle', 'flask', 'hydro', 'keys', 'keychain', 'glasses', 'sunglasses', 'umbrella', 'jacket', 'hat', 'scarf', 'watch'],
-};
-
-const ALL_CATEGORY_KEYWORDS = new Set(Object.values(CATEGORY_HINTS).flat());
 
 function tokenize(text) {
   if (!text) return [];
@@ -215,18 +150,26 @@ export class GeminiService {
               `Description: ${item.description}`,
               '',
               'Important for publicSummary: If type is "found", write a concise 1-2 sentence public summary that states general item type, color/brand, and location WITHOUT revealing subtle secret details (like pin designs, hidden stickers, exact contents, lockscreen images, key numbers, or specific scratches).',
-              'Important for imageAligned: If an image is attached, verify whether the image visually depicts the reported item (matching title, category, and description) and is NOT a stock/watermarked photo, blank image, meme, screenshot, or unrelated object. Set imageAligned to false and explain why in imageFlagReason if mismatched or suspicious.',
+              'Important for flagged/flagReasons: Check whether the report or any attached photos appear contradictory, stock/fake, spammy, or mismatched with the title/category/description.',
             ].join('\n'),
           },
         ];
 
-        if (item.imageBase64 && item.imageMimeType) {
-          parts.push({
-            inlineData: {
-              mimeType: item.imageMimeType,
-              data: item.imageBase64,
-            },
-          });
+        const itemImages = Array.isArray(item.images) && item.images.length > 0
+          ? item.images
+          : item.imageBase64 && item.imageMimeType
+            ? [{ base64: item.imageBase64, mimeType: item.imageMimeType }]
+            : [];
+
+        for (const img of itemImages.slice(0, 3)) {
+          if (img.base64 && img.mimeType) {
+            parts.push({
+              inlineData: {
+                mimeType: img.mimeType,
+                data: img.base64,
+              },
+            });
+          }
         }
 
         const response = await this.client.models.generateContent({
@@ -251,8 +194,11 @@ export class GeminiService {
                 },
                 aiSummary: { type: Type.STRING },
                 publicSummary: { type: Type.STRING },
-                imageAligned: { type: Type.BOOLEAN },
-                imageFlagReason: { type: Type.STRING },
+                flagged: { type: Type.BOOLEAN },
+                flagReasons: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                },
               },
               required: [
                 'primaryColor',
@@ -269,8 +215,15 @@ export class GeminiService {
 
         const parsed = safeParseJson(response.text);
         if (parsed && parsed.primaryColor && parsed.publicSummary) {
-          const hasImage = Boolean(item.imageBase64);
-          const flaggedByAi = hasImage && parsed.imageAligned === false;
+          const heuristicCheck = assessItemIntegrity(item, { checkImageStub: false });
+          const aiFlagReasons =
+            parsed.flagged === true && Array.isArray(parsed.flagReasons)
+              ? parsed.flagReasons.map(String).slice(0, 4)
+              : parsed.flagged === true
+                ? ['AI flagged potential mismatch or suspicious details in this report.']
+                : [];
+          const combinedFlags = [...new Set([...heuristicCheck.flagReasons, ...aiFlagReasons])];
+
           return {
             attributes: {
               primaryColor: String(parsed.primaryColor).slice(0, 60),
@@ -285,18 +238,8 @@ export class GeminiService {
               aiSummary: String(parsed.aiSummary || item.title).slice(0, 240),
             },
             publicSummary: String(parsed.publicSummary).slice(0, 300),
-            imageAlignmentStatus: !hasImage
-              ? 'none'
-              : flaggedByAi
-                ? 'flagged'
-                : 'aligned',
-            imageFlagged: flaggedByAi,
-            imageFlagReason: flaggedByAi
-              ? String(
-                  parsed.imageFlagReason ||
-                    'Uploaded photo does not appear to match the reported item details.',
-                ).slice(0, 240)
-              : null,
+            flagged: combinedFlags.length > 0,
+            flagReasons: combinedFlags,
             aiMode: 'gemini-2.5-flash',
           };
         }
@@ -348,21 +291,26 @@ export class GeminiService {
           },
         ];
 
-        if (lostItem.imageBase64 && lostItem.imageMimeType) {
-          parts.push({
-            inlineData: {
-              mimeType: lostItem.imageMimeType,
-              data: lostItem.imageBase64,
-            },
-          });
-        }
-        if (foundItem.imageBase64 && foundItem.imageMimeType) {
-          parts.push({
-            inlineData: {
-              mimeType: foundItem.imageMimeType,
-              data: foundItem.imageBase64,
-            },
-          });
+        const lostImgs = Array.isArray(lostItem.images) && lostItem.images.length > 0
+          ? lostItem.images
+          : lostItem.imageBase64 && lostItem.imageMimeType
+            ? [{ base64: lostItem.imageBase64, mimeType: lostItem.imageMimeType }]
+            : [];
+        const foundImgs = Array.isArray(foundItem.images) && foundItem.images.length > 0
+          ? foundItem.images
+          : foundItem.imageBase64 && foundItem.imageMimeType
+            ? [{ base64: foundItem.imageBase64, mimeType: foundItem.imageMimeType }]
+            : [];
+
+        for (const img of [...lostImgs.slice(0, 3), ...foundImgs.slice(0, 3)]) {
+          if (img.base64 && img.mimeType) {
+            parts.push({
+              inlineData: {
+                mimeType: img.mimeType,
+                data: img.base64,
+              },
+            });
+          }
         }
 
         const response = await this.client.models.generateContent({
@@ -418,7 +366,7 @@ export class GeminiService {
             score < MATCH_CONFIDENCE_THRESHOLD ||
             (questions.length === 3 && clues.length === 3)
           ) {
-            return this.applyImageAlignmentGuard(
+            return applyMatchFraudGuard(
               {
                 confidenceScore: score,
                 reasoning: String(parsed.reasoning || '').slice(0, 500),
@@ -522,138 +470,6 @@ export class GeminiService {
   /*                     Deterministic Heuristic Fallback                       */
   /* -------------------------------------------------------------------------- */
 
-  assessFallbackImageAlignment(item) {
-    if (!item.imageBase64) {
-      return {
-        imageAlignmentStatus: 'none',
-        imageFlagged: false,
-        imageFlagReason: null,
-      };
-    }
-
-    const fileName = (item.imageFileName || '').toLowerCase();
-    const baseName = fileName.replace(/\.[a-z0-9]+$/, '');
-    const fileTokens = baseName
-      .replace(/[^a-z0-9]+/g, ' ')
-      .trim()
-      .split(/\s+/)
-      .filter(Boolean);
-    const itemText = `${item.title} ${item.description} ${item.category}`.toLowerCase();
-    const itemTokens = new Set(tokenize(itemText));
-
-    // 1. Check for suspicious stock / watermark / fake / placeholder filenames
-    const suspiciousHit = SUSPICIOUS_FILENAME_TERMS.find((term) =>
-      baseName.includes(term),
-    );
-    if (suspiciousHit) {
-      return {
-        imageAlignmentStatus: 'flagged',
-        imageFlagged: true,
-        imageFlagReason: `Suspicious or stock/placeholder image filename detected ("${suspiciousHit}"). Please upload a real photo of the item.`,
-      };
-    }
-
-    // 2. Check for tiny/degenerate stub images (e.g., 1x1 pixel or < 120 bytes)
-    if (
-      item.imageDimensions &&
-      (item.imageDimensions.width < 16 || item.imageDimensions.height < 16)
-    ) {
-      return {
-        imageAlignmentStatus: 'flagged',
-        imageFlagged: true,
-        imageFlagReason: `Uploaded image resolution (${item.imageDimensions.width}x${item.imageDimensions.height}) is too small to verify the item.`,
-      };
-    }
-    if (Number.isFinite(item.imageSizeBytes) && item.imageSizeBytes > 0 && item.imageSizeBytes < 120) {
-      return {
-        imageAlignmentStatus: 'flagged',
-        imageFlagged: true,
-        imageFlagReason:
-          'Uploaded image file is suspiciously small and appears to be a blank or synthetic stub.',
-      };
-    }
-
-    // 3. Check for clearly unrelated subjects in the filename (e.g. cat, pizza, car)
-    const unrelatedHit = fileTokens.find(
-      (tok) => UNRELATED_SUBJECT_TERMS.includes(tok) && !itemTokens.has(tok),
-    );
-    if (unrelatedHit) {
-      return {
-        imageAlignmentStatus: 'flagged',
-        imageFlagged: true,
-        imageFlagReason: `Uploaded image ("${unrelatedHit}") does not match the reported ${item.category} item "${item.title}".`,
-      };
-    }
-
-    // 4. Cross-category keyword mismatch (e.g. filename says "wallet" on an Electronics report)
-    const allowedCategoryWords = new Set(CATEGORY_HINTS[item.category] || []);
-    const conflictingCategoryWord = fileTokens.find(
-      (tok) =>
-        ALL_CATEGORY_KEYWORDS.has(tok) &&
-        !allowedCategoryWords.has(tok) &&
-        !itemTokens.has(tok),
-    );
-    if (conflictingCategoryWord) {
-      return {
-        imageAlignmentStatus: 'flagged',
-        imageFlagged: true,
-        imageFlagReason: `Uploaded image ("${conflictingCategoryWord}") appears mismatched with category "${item.category}".`,
-      };
-    }
-
-    return {
-      imageAlignmentStatus: 'aligned',
-      imageFlagged: false,
-      imageFlagReason: null,
-    };
-  }
-
-  applyImageAlignmentGuard(comparison, lostItem, foundItem) {
-    const lostFlagged = Boolean(lostItem?.imageFlagged);
-    const foundFlagged = Boolean(foundItem?.imageFlagged);
-    if (!lostFlagged && !foundFlagged) {
-      return comparison;
-    }
-
-    const bothFlagged = lostFlagged && foundFlagged;
-    const penalty = bothFlagged ? 35 : 25;
-    const cap = bothFlagged ? 55 : 64;
-    const guardedScore = Math.min(
-      cap,
-      Math.max(0, comparison.confidenceScore - penalty),
-    );
-
-    const flaggedReasons = [];
-    if (lostFlagged) {
-      flaggedReasons.push(
-        `Lost report image flagged (${lostItem.imageFlagReason || 'suspicious/mismatched image'})`,
-      );
-    }
-    if (foundFlagged) {
-      flaggedReasons.push(
-        `Found report image flagged (${foundItem.imageFlagReason || 'suspicious/mismatched image'})`,
-      );
-    }
-
-    const warningPrefix = `Image Warning (score penalized & capped at ${cap}%): ${flaggedReasons.join('; ')}. `;
-    const keepQuestions = guardedScore >= MATCH_CONFIDENCE_THRESHOLD;
-
-    return {
-      ...comparison,
-      confidenceScore: guardedScore,
-      reasoning: `${warningPrefix}${comparison.reasoning}`.slice(0, 550),
-      matchingAttributes: [
-        'Caution: Flagged image',
-        ...(comparison.matchingAttributes || []).slice(0, 4),
-      ],
-      verificationQuestions: keepQuestions
-        ? comparison.verificationQuestions
-        : [],
-      expectedClues: keepQuestions ? comparison.expectedClues : [],
-      imageWarning: true,
-    };
-  }
-
   fallbackAnalyzeItem(item) {
     const combined = `${item.title} ${item.description}`.toLowerCase();
     const detectedColor =
@@ -678,7 +494,7 @@ export class GeminiService {
         ? `${formattedColor !== 'Unspecified' ? `${formattedColor} ` : ''}${item.category} item recovered near ${safeArea}. Subtle identifying details are secured for ownership verification.`
         : item.description.slice(0, 220);
 
-    const imageAlignment = this.assessFallbackImageAlignment(item);
+    const integrity = assessItemIntegrity(item, { checkImageStub: true });
 
     return {
       attributes: {
@@ -690,7 +506,8 @@ export class GeminiService {
         aiSummary: `${formattedColor} ${item.title} reported near ${safeArea}.`,
       },
       publicSummary,
-      ...imageAlignment,
+      flagged: integrity.flagged,
+      flagReasons: integrity.flagReasons,
       aiMode: 'heuristic-fallback',
     };
   }
@@ -766,7 +583,7 @@ export class GeminiService {
       expectedClues = generated.clues;
     }
 
-    return this.applyImageAlignmentGuard(
+    return applyMatchFraudGuard(
       {
         confidenceScore,
         reasoning:

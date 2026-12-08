@@ -61,7 +61,8 @@ test('Netlify Function handler routes /api and /.netlify/functions/api requests 
   assert.equal(postRes.statusCode, 201);
   const postJson = JSON.parse(postRes.body);
   assert.equal(postJson.item.title, 'Grey Lenovo Laptop');
-  assert.equal(postJson.item.imageFlagged, false);
+  assert.equal(postJson.item.flagged, false);
+  assert.equal(postJson.item.imageDataUrls.length, 1);
   assert.equal(postJson.item.maskedPhone, '+***-***-8000');
 });
 

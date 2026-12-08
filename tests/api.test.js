@@ -621,8 +621,9 @@ test('Fake, mismatched, and suspicious uploaded images are flagged and cap match
     });
     assert.equal(legitRes.status, 201);
     const legitData = await legitRes.json();
-    assert.equal(legitData.item.imageFlagged, false);
-    assert.equal(legitData.item.imageAlignmentStatus, 'aligned');
+    assert.equal(legitData.item.flagged, false);
+    assert.deepEqual(legitData.item.flagReasons, []);
+    assert.equal(legitData.item.imageDataUrls.length, 1);
 
     // 2. Upload suspicious/mismatched PNG (stock/unrelated filename) against strong text match -> flagged & score capped
     const fakeForm = new FormData();
@@ -649,16 +650,15 @@ test('Fake, mismatched, and suspicious uploaded images are flagged and cap match
     });
     assert.equal(fakeRes.status, 201);
     const fakeData = await fakeRes.json();
-    assert.equal(fakeData.item.imageFlagged, true);
-    assert.equal(fakeData.item.imageAlignmentStatus, 'flagged');
-    assert.ok(fakeData.item.imageFlagReason);
+    assert.equal(fakeData.item.flagged, true);
+    assert.ok(fakeData.item.flagReasons.length >= 1);
 
     // Check match with item-found-1 is penalized/capped <= 64% and still protects secrets/meetup
     const match = fakeData.matchesFound.find((m) => m.foundItemId === 'item-found-1');
     assert.ok(match);
     assert.ok(match.confidenceScore <= 64, `Expected capped score <= 64, got ${match.confidenceScore}`);
-    assert.equal(match.hasFlaggedImage, true);
-    assert.ok(match.imageFlagReasons.length >= 1);
+    assert.equal(match.flagged, true);
+    assert.ok(match.flagReasons.length >= 1);
     assert.equal(match.foundItem.isDescriptionProtected, true);
     assert.equal(match.foundItem.contactEmail, undefined);
     assert.equal(match.foundItem.contactPhone, undefined);
@@ -683,6 +683,7 @@ test('Fake, mismatched, and suspicious uploaded images are flagged and cap match
     tinyForm.set('location', 'Student Center');
     tinyForm.set('timestamp', new Date().toISOString());
     tinyForm.set('contactEmail', 'finder.tiny@campus.edu');
+    tinyForm.set('contactPhone', '+1 (555) 444-3322');
     tinyForm.set(
       'image',
       new Blob([buildTestPngBuffer(1, 1, 180)], { type: 'image/png' }),
@@ -694,14 +695,14 @@ test('Fake, mismatched, and suspicious uploaded images are flagged and cap match
     });
     assert.equal(tinyRes.status, 201);
     const tinyData = await tinyRes.json();
-    assert.equal(tinyData.item.imageFlagged, true);
-    assert.match(tinyData.item.imageFlagReason, /1x1|small/i);
+    assert.equal(tinyData.item.flagged, true);
+    assert.match(tinyData.item.flagReasons.join(' '), /1x1|small/i);
   } finally {
     await srv.close();
   }
 });
 
-test('Gemini multimodal imageAligned=false flags item and caps match confidence', async () => {
+test('Gemini multimodal flagged=true flags item and caps match confidence', async () => {
   const mockGeminiClient = {
     models: {
       async generateContent(payload) {
@@ -716,8 +717,8 @@ test('Gemini multimodal imageAligned=false flags item and caps match confidence'
               keywords: ['dell', 'backpack', 'blue'],
               aiSummary: 'Blue Dell backpack report.',
               publicSummary: 'Blue backpack reported.',
-              imageAligned: false,
-              imageFlagReason: 'Attached photo depicts a coffee cup rather than a Dell laptop backpack.',
+              flagged: true,
+              flagReasons: ['Attached photo depicts a coffee cup rather than a Dell laptop backpack.'],
             }),
           };
         }
@@ -760,11 +761,11 @@ test('Gemini multimodal imageAligned=false flags item and caps match confidence'
     });
     assert.equal(res.status, 201);
     const data = await res.json();
-    assert.equal(data.item.imageFlagged, true);
-    assert.match(data.item.imageFlagReason, /coffee cup/i);
+    assert.equal(data.item.flagged, true);
+    assert.match(data.item.flagReasons.join(' '), /coffee cup/i);
     assert.ok(data.matchesFound.length >= 1);
     assert.ok(data.matchesFound[0].confidenceScore <= 64);
-    assert.equal(data.matchesFound[0].hasFlaggedImage, true);
+    assert.equal(data.matchesFound[0].flagged, true);
   } finally {
     await srv.close();
   }
@@ -811,8 +812,8 @@ test('Customer safety protections: masked Aadhar/ID, location protection, camera
     assert.equal(rawResponseText.includes('Room 215'), false);
     assert.equal(postData.item.maskedVerificationId, 'Aadhar •••• •••• 9012');
     assert.equal(postData.item.isLocationProtected, true);
-    assert.equal(postData.item.imageFlagged, false);
-    assert.equal(postData.item.imageAlignmentStatus, 'aligned');
+    assert.equal(postData.item.flagged, false);
+    assert.equal(postData.item.imageDataUrls.length, 1);
 
     // 2. Verify match with optional claimant Verification ID -> unlocks exact locations & masked claimant ID
     const verifyRes = await fetch(
@@ -836,6 +837,265 @@ test('Customer safety protections: masked Aadhar/ID, location protection, camera
     assert.equal(verifyData.evaluation.claimantMaskedId, 'Campus ID ST***9988');
     assert.equal(verifyData.evaluation.pickupLocation, 'Main Library 2nd Floor East Wing');
     assert.equal(verifyData.evaluation.ownerLocation, 'Main Campus Library - 2nd Floor');
+  } finally {
+    await srv.close();
+  }
+});
+
+test('0-photo optional reporting works seamlessly for text+location matching, verification, and notifications', async () => {
+  const srv = await startTestServer();
+  try {
+    const lostRes = await fetch(`${srv.baseUrl}/api/items`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: 'lost',
+        title: 'Casio Scientific Calculator FX-991EX',
+        category: 'Electronics',
+        description:
+          'Black Casio scientific calculator with initial M.K. scratched on back cover and cracked slide case.',
+        location: 'Science Building Room 104',
+        timestamp: new Date().toISOString(),
+        contactEmail: 'owner.calc@campus.edu',
+        contactPhone: '+1 (555) 701-8899',
+      }),
+    });
+    assert.equal(lostRes.status, 201);
+    const lostJson = await lostRes.json();
+    assert.equal(lostJson.item.flagged, false);
+    assert.deepEqual(lostJson.item.imageDataUrls, []);
+
+    const foundRes = await fetch(`${srv.baseUrl}/api/items`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: 'found',
+        title: 'Casio Scientific Calculator FX-991EX',
+        category: 'Electronics',
+        description:
+          'Black Casio scientific calculator found with scratched M.K. initials and cracked slide case.',
+        location: 'Science Building Desk',
+        timestamp: new Date().toISOString(),
+        contactEmail: 'finder.calc@campus.edu',
+        contactPhone: '+1 (555) 702-9900',
+      }),
+    });
+    assert.equal(foundRes.status, 201);
+    const foundJson = await foundRes.json();
+    assert.equal(foundJson.item.flagged, false);
+    assert.deepEqual(foundJson.item.imageDataUrls, []);
+
+    const match = foundJson.matchesFound.find((m) => m.lostItemId === lostJson.item.id);
+    assert.ok(match, 'Expected 0-photo lost/found match');
+    assert.ok(match.confidenceScore >= 50);
+
+    // Notifications & outbox reflect automated alerts
+    const notifRes = await fetch(`${srv.baseUrl}/api/notifications`);
+    assert.equal(notifRes.status, 200);
+    const notifJson = await notifRes.json();
+    assert.ok(
+      notifJson.notifications.some(
+        (n) => n.type === 'match_alert' && (n.emailStatus === 'mock_sent' || n.emailStatus === 'sent'),
+      ),
+    );
+    assert.ok(Array.isArray(notifJson.emailOutbox) && notifJson.emailOutbox.length >= 2);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('Multi-photo (2-3) upload succeeds, >3 photos is rejected, and conflicting photos are flagged', async () => {
+  const srv = await startTestServer();
+  try {
+    // 1. Valid 3-photo upload
+    const threeForm = new FormData();
+    threeForm.set('type', 'lost');
+    threeForm.set('title', 'Grey Lenovo Laptop');
+    threeForm.set('category', 'Electronics');
+    threeForm.set(
+      'description',
+      'Grey Lenovo ThinkPad laptop with silver hinge sticker and black charger sleeve.',
+    );
+    threeForm.set('location', 'Engineering Atrium');
+    threeForm.set('timestamp', new Date().toISOString());
+    threeForm.set('contactEmail', 'multi.photo@campus.edu');
+    threeForm.set('contactPhone', '+1 (555) 606-7070');
+    threeForm.append(
+      'images',
+      new Blob([buildTestPngBuffer(640, 480, 220)], { type: 'image/png' }),
+      'lenovo_front.png',
+    );
+    threeForm.append(
+      'images',
+      new Blob([buildTestPngBuffer(640, 480, 220)], { type: 'image/png' }),
+      'lenovo_hinge.png',
+    );
+    threeForm.append(
+      'images',
+      new Blob([buildTestPngBuffer(640, 480, 220)], { type: 'image/png' }),
+      'lenovo_sleeve.png',
+    );
+
+    const threeRes = await fetch(`${srv.baseUrl}/api/items`, {
+      method: 'POST',
+      body: threeForm,
+    });
+    assert.equal(threeRes.status, 201);
+    const threeData = await threeRes.json();
+    assert.equal(threeData.item.imageDataUrls.length, 3);
+    assert.equal(threeData.item.flagged, false);
+
+    // 2. Conflicting 2 photos (laptop vs banana) -> flagged
+    const conflictForm = new FormData();
+    conflictForm.set('type', 'found');
+    conflictForm.set('title', 'Grey Lenovo Laptop');
+    conflictForm.set('category', 'Electronics');
+    conflictForm.set('description', 'Grey Lenovo laptop found near cafeteria seating.');
+    conflictForm.set('location', 'Student Union');
+    conflictForm.set('timestamp', new Date().toISOString());
+    conflictForm.set('contactEmail', 'conflict.photo@campus.edu');
+    conflictForm.append(
+      'images',
+      new Blob([buildTestPngBuffer(640, 480, 220)], { type: 'image/png' }),
+      'lenovo_laptop.png',
+    );
+    conflictForm.append(
+      'images',
+      new Blob([buildTestPngBuffer(640, 480, 220)], { type: 'image/png' }),
+      'banana_snack.png',
+    );
+    const conflictRes = await fetch(`${srv.baseUrl}/api/items`, {
+      method: 'POST',
+      body: conflictForm,
+    });
+    assert.equal(conflictRes.status, 201);
+    const conflictData = await conflictRes.json();
+    assert.equal(conflictData.item.flagged, true);
+    assert.ok(conflictData.item.flagReasons.length >= 1);
+
+    // 3. Reject 4th photo (> MAX_IMAGES = 3)
+    const fourForm = new FormData();
+    fourForm.set('type', 'lost');
+    fourForm.set('title', 'Blue Water Bottle');
+    fourForm.set('category', 'Accessories');
+    fourForm.set('description', 'Hydro Flask water bottle left near gym lockers.');
+    fourForm.set('location', 'Recreation Center');
+    fourForm.set('timestamp', new Date().toISOString());
+    fourForm.set('contactEmail', 'four.photos@campus.edu');
+    for (let i = 1; i <= 4; i += 1) {
+      fourForm.append(
+        'images',
+        new Blob([buildTestPngBuffer(640, 480, 200)], { type: 'image/png' }),
+        `bottle_${i}.png`,
+      );
+    }
+    const fourRes = await fetch(`${srv.baseUrl}/api/items`, {
+      method: 'POST',
+      body: fourForm,
+    });
+    assert.equal(fourRes.status, 400);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('Multi-angle fraud protection flags category contradiction, future timestamps, duplicates, extreme date gaps, and failed verification attempts', async () => {
+  const srv = await startTestServer();
+  try {
+    // 1. Category contradiction (iPhone listed under Books)
+    const catRes = await fetch(`${srv.baseUrl}/api/items`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: 'lost',
+        title: 'iPhone 15 Pro Titanium',
+        category: 'Books',
+        description: 'Lost my iPhone 15 Pro near West Quad fountain.',
+        location: 'West Quad',
+        timestamp: new Date().toISOString(),
+        contactEmail: 'cat.mismatch@campus.edu',
+      }),
+    });
+    assert.equal(catRes.status, 201);
+    const catData = await catRes.json();
+    assert.equal(catData.item.flagged, true);
+    assert.match(catData.item.flagReasons.join(' '), /Category contradiction/i);
+
+    // 2. Future timestamp + spam/repetitive text
+    const futureIso = new Date(Date.now() + 72 * 60 * 60 * 1000).toISOString();
+    const spamRes = await fetch(`${srv.baseUrl}/api/items`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: 'found',
+        title: 'Found item asap',
+        category: 'Other',
+        description: 'Click here https://spam.example asap free money contact asap',
+        location: 'Main Gate',
+        timestamp: futureIso,
+        contactEmail: 'spam.user@campus.edu',
+      }),
+    });
+    assert.equal(spamRes.status, 201);
+    const spamData = await spamRes.json();
+    assert.equal(spamData.item.flagged, true);
+    assert.match(spamData.item.flagReasons.join(' '), /future/i);
+    assert.match(spamData.item.flagReasons.join(' '), /spam|suspicious phrasing/i);
+
+    // 3. Duplicate submission detection + extreme date mismatch score cap
+    const pastIso = new Date(Date.now() - 60 * 24 * 60 * 60 * 1000).toISOString();
+    const firstPayload = {
+      type: 'lost',
+      title: 'Blue Dell Laptop Backpack',
+      category: 'Electronics',
+      description: 'Navy blue Dell padded laptop backpack lost near Main Library 2nd Floor.',
+      location: 'Main Library 2nd Floor',
+      timestamp: pastIso,
+      contactEmail: 'dup.owner@campus.edu',
+    };
+    const firstRes = await fetch(`${srv.baseUrl}/api/items`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(firstPayload),
+    });
+    assert.equal(firstRes.status, 201);
+    const firstData = await firstRes.json();
+    const dateGapMatch = firstData.matchesFound.find((m) => m.foundItemId === 'item-found-1');
+    if (dateGapMatch) {
+      assert.equal(dateGapMatch.flagged, true);
+      assert.ok(dateGapMatch.confidenceScore <= 64);
+    }
+
+    const dupRes = await fetch(`${srv.baseUrl}/api/items`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(firstPayload),
+    });
+    assert.equal(dupRes.status, 201);
+    const dupData = await dupRes.json();
+    assert.equal(dupData.item.flagged, true);
+    assert.match(dupData.item.flagReasons.join(' '), /Duplicate report/i);
+
+    // 4. Repeated failed verification attempts set suspiciousClaimant flag
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+      const failVerifyRes = await fetch(
+        `${srv.baseUrl}/api/matches/match-demo-1/verify`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            answers: ['wrong answer', 'do not know', 'maybe orange'],
+          }),
+        },
+      );
+      assert.equal(failVerifyRes.status, 200);
+      const failJson = await failVerifyRes.json();
+      assert.equal(failJson.approved, false);
+      assert.equal(failJson.match.failedAttempts, attempt);
+      if (attempt >= 2) {
+        assert.equal(failJson.match.suspiciousClaimant, true);
+      }
+    }
   } finally {
     await srv.close();
   }

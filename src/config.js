@@ -20,6 +20,7 @@ export const ALLOWED_IMAGE_MIME_TYPES = Object.freeze([
 ]);
 
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024; // 5 MB limit
+export const MAX_IMAGES = 3;
 export const MATCH_CONFIDENCE_THRESHOLD = 50;
 export const GEMINI_MODEL = 'gemini-2.5-flash';
 

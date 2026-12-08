@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { MATCH_CONFIDENCE_THRESHOLD } from '../config.js';
+import { detectRepeatedSubmission } from '../utils/fraudChecks.js';
 import { EmailService } from './emailService.js';
 
 /**
@@ -20,28 +21,41 @@ export class DetectiveService {
    * Registers a new Lost or Found item, analyzes it, searches for matches,
    * and triggers confirmation + match alert emails.
    */
-  async reportItem(validatedData, validatedImage = null) {
+  async reportItem(validatedData, validatedImagesInput = []) {
+    const validatedImages = Array.isArray(validatedImagesInput)
+      ? validatedImagesInput.slice(0, 3)
+      : validatedImagesInput
+        ? [validatedImagesInput]
+        : [];
+    const primaryImage = validatedImages[0] || null;
+
     const analysisInput = {
       ...validatedData,
-      imageBase64: validatedImage?.base64 || null,
-      imageMimeType: validatedImage?.mimeType || null,
-      imageFileName: validatedImage?.fileName || null,
-      imageSizeBytes: validatedImage?.sizeBytes || null,
-      imageDimensions: validatedImage?.dimensions || null,
+      images: validatedImages,
+      imageBase64: primaryImage?.base64 || null,
+      imageMimeType: primaryImage?.mimeType || null,
     };
 
     const analysis = await this.gemini.analyzeItem(analysisInput);
+    const repeatReasons = detectRepeatedSubmission(this.store, validatedData);
+    const allFlagReasons = [
+      ...new Set([...(analysis.flagReasons || []), ...repeatReasons]),
+    ];
+    const isFlagged = Boolean(analysis.flagged || allFlagReasons.length > 0);
 
     const savedItem = this.store.addItem({
       ...validatedData,
-      imageDataUrl: validatedImage?.dataUrl || null,
-      imageMimeType: validatedImage?.mimeType || null,
-      imageBase64: validatedImage?.base64 || null,
-      imageAlignmentStatus:
-        analysis.imageAlignmentStatus ||
-        (validatedImage ? 'aligned' : 'none'),
-      imageFlagged: Boolean(analysis.imageFlagged),
-      imageFlagReason: analysis.imageFlagReason || null,
+      images: validatedImages.map((img) => ({
+        dataUrl: img.dataUrl,
+        mimeType: img.mimeType,
+        base64: img.base64,
+        fileName: img.fileName || '',
+      })),
+      imageDataUrl: primaryImage?.dataUrl || null,
+      imageMimeType: primaryImage?.mimeType || null,
+      imageBase64: primaryImage?.base64 || null,
+      flagged: isFlagged,
+      flagReasons: allFlagReasons,
       attributes: analysis.attributes,
       publicSummary: analysis.publicSummary,
     });
@@ -58,14 +72,14 @@ export class DetectiveService {
 
     const publicSaved = this.store.toPublicItem(savedItem);
     this.store.addNotification({
-      type: savedItem.imageFlagged ? 'image_warning' : 'report_confirmed',
+      type: isFlagged ? 'fraud_warning' : 'report_confirmed',
       matchId: newMatches[0]?.id || null,
       recipientEmail: publicSaved.maskedContact,
-      title: savedItem.imageFlagged
-        ? `Image Warning on "${savedItem.title}"`
+      title: isFlagged
+        ? `Safety Flag on "${savedItem.title}"`
         : `${savedItem.type === 'lost' ? 'Lost' : 'Found'} Report Confirmed — "${savedItem.title}"`,
-      message: savedItem.imageFlagged
-        ? `Report registered near ${publicSaved.location}, but the uploaded image was flagged (${savedItem.imageFlagReason}). Match confidence is capped until verified.`
+      message: isFlagged
+        ? `Report saved near ${publicSaved.location}, but flagged for review: ${allFlagReasons[0]}`
         : `Report registered near ${publicSaved.location}. ${newMatches.length} potential match${newMatches.length === 1 ? '' : 'es'} detected.`,
       recoveryCode: null,
       emailStatus: reportEmail.status,
@@ -108,11 +122,8 @@ export class DetectiveService {
           matchingAttributes: comparison.matchingAttributes,
           verificationQuestions: comparison.verificationQuestions,
           expectedClues: comparison.expectedClues,
-          imageWarning: Boolean(
-            comparison.imageWarning ||
-              lostItem.imageFlagged ||
-              foundItem.imageFlagged,
-          ),
+          flagged: Boolean(comparison.flagged),
+          flagReasons: comparison.flagReasons || [],
           status: 'pending_verification',
         });
 
@@ -173,13 +184,19 @@ export class DetectiveService {
     });
 
     if (!evaluation.approved) {
+      match.failedAttempts = (match.failedAttempts || 0) + 1;
+      match.suspiciousClaimant = match.failedAttempts >= 2;
       match.status = 'verification_failed';
       match.verificationResult = {
         approved: false,
         score: evaluation.score,
         perQuestionFeedback: evaluation.perQuestionFeedback,
-        reasoning: evaluation.reasoning,
+        reasoning: match.suspiciousClaimant
+          ? `${evaluation.reasoning} (Warning: ${match.failedAttempts} failed verification attempts detected.)`
+          : evaluation.reasoning,
         aiMode: evaluation.aiMode,
+        failedAttempts: match.failedAttempts,
+        suspiciousClaimant: match.suspiciousClaimant,
         evaluatedAt: new Date().toISOString(),
       };
 

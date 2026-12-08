@@ -12,19 +12,16 @@
   <header class="site-header">
     <div class="container header-inner">
       <div class="brand-block">
-        <div class="brand-badge" aria-hidden="true">AI</div>
+        <div class="brand-badge" aria-hidden="true">LF</div>
         <div>
-          <h1 class="site-title">The Lost &amp; Found Detective</h1>
+          <h1 class="site-title">Lost &amp; Found Hub</h1>
           <p class="site-subtitle">
-            Multimodal Matching &amp; Agentic Ownership Verification powered by Google Gemini 2.5 Flash
+            Side-by-Side Matching, Safe Ownership Verification &amp; Map Handover
           </p>
         </div>
       </div>
 
       <div class="header-actions">
-        <div id="ai-status-pill" class="status-pill" aria-live="polite">
-          Checking AI status...
-        </div>
         <div id="email-status-pill" class="status-pill" aria-live="polite">
           Checking Email...
         </div>
@@ -67,7 +64,9 @@
       </a>
       <a href="/" class="nav-link" data-nav-route="overview">Overview &amp; Matches</a>
       <a href="/report" class="nav-link" data-nav-route="report">Report Lost / Found</a>
-      <a href="/notifications" class="nav-link" data-nav-route="notifications">Recovery Notifications</a>
+      <a href="/notifications" class="nav-link" data-nav-route="notifications">
+        Recovery Notifications <span id="nav-notif-count" class="nav-count">0</span>
+      </a>
     </nav>
   </header>
 
@@ -392,13 +391,17 @@
         </div>
 
         <div class="form-field">
-          <label for="item-image">Optional Photo (Upload JPEG/PNG or Use Live Camera)</label>
+          <div class="photo-label-row">
+            <label for="item-image">Optional Photos (0–3 JPEG/PNG — No Photo Needed)</label>
+            <span id="photo-count-label" class="photo-count-pill">0 / 3 photos</span>
+          </div>
           <div class="photo-input-row">
             <input
               id="item-image"
-              name="image"
+              name="images"
               type="file"
               accept="image/jpeg,image/png"
+              multiple
               aria-describedby="image-hint"
             />
             <button
@@ -411,7 +414,7 @@
             </button>
           </div>
           <p id="image-hint" class="field-hint">
-            Gemini 2.5 Flash checks photo-to-item alignment and flags suspicious, stock, or mismatched images.
+            Photos are completely optional. Upload up to 3 JPEG/PNG files or snap up to 3 live camera photos (text + location works on its own).
           </p>
 
           <div id="camera-panel" class="camera-panel" hidden>
@@ -419,6 +422,9 @@
             <div class="camera-actions">
               <button id="snap-photo-btn" type="button" class="btn btn-primary btn-small">
                 Snap Photo
+              </button>
+              <button id="camera-retake-btn" type="button" class="btn btn-secondary btn-small" hidden>
+                Retake Last
               </button>
               <button id="stop-camera-btn" type="button" class="btn btn-secondary btn-small">
                 Close Camera
@@ -428,22 +434,25 @@
           </div>
 
           <div id="image-preview-wrap" class="image-preview-wrap" hidden>
-            <img id="image-preview" alt="Selected item preview" class="image-preview" />
-            <button
-              id="clear-image-btn"
-              type="button"
-              class="btn btn-secondary btn-small"
-              aria-label="Remove selected image"
-            >
-              Remove Photo
-            </button>
+            <div class="preview-toolbar">
+              <span class="field-hint">First photo is used as the primary thumbnail. You can capture or upload up to 3 photos.</span>
+              <button
+                id="clear-image-btn"
+                type="button"
+                class="btn btn-secondary btn-small"
+                aria-label="Remove all selected photos"
+              >
+                Clear All Photos
+              </button>
+            </div>
+            <div id="photo-preview-grid" class="photo-preview-grid"></div>
           </div>
         </div>
 
         <div id="form-feedback" class="feedback-banner" role="status" aria-live="polite" hidden></div>
 
         <button id="submit-item-btn" type="submit" class="btn btn-primary btn-full">
-          Submit Report &amp; Run AI Detective
+          Submit Lost / Found Report
         </button>
       </form>
     </section>
@@ -453,7 +462,7 @@
       <section id="matches-section" class="panel" aria-labelledby="matches-heading">
         <div class="panel-header panel-header-inline">
           <div>
-            <h2 id="matches-heading">AI Detective Matches (&ge;50% Confidence)</h2>
+            <h2 id="matches-heading">Matched Items (&ge;50% Confidence)</h2>
             <p class="panel-desc">
               Matched pairs automatically receive 3 non-leaking ownership verification questions.
             </p>
@@ -686,6 +695,7 @@
     </div>
   </div>
 
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
   <script src="/app.js" type="module"></script>
 </body>
 </html>

@@ -130,7 +130,8 @@ export class DataStore {
         matchingAttributes: matchData.matchingAttributes,
         verificationQuestions: matchData.verificationQuestions,
         expectedClues: matchData.expectedClues,
-        imageWarning: Boolean(matchData.imageWarning),
+        flagged: Boolean(matchData.flagged),
+        flagReasons: Array.isArray(matchData.flagReasons) ? matchData.flagReasons : [],
         status: matchData.status || existing.status,
       });
       return existing;
@@ -212,10 +213,13 @@ export class DataStore {
       maskedPhone: item.contactPhone ? maskPhone(item.contactPhone) : null,
       maskedVerificationId: item.maskedVerificationId || null,
       imageDataUrl: item.imageDataUrl,
-      imageAlignmentStatus:
-        item.imageAlignmentStatus || (item.imageDataUrl ? 'aligned' : 'none'),
-      imageFlagged: Boolean(item.imageFlagged),
-      imageFlagReason: item.imageFlagReason || null,
+      imageDataUrls: Array.isArray(item.images) && item.images.length > 0
+        ? item.images.map((img) => img.dataUrl).filter(Boolean)
+        : item.imageDataUrl
+          ? [item.imageDataUrl]
+          : [],
+      flagged: Boolean(item.flagged),
+      flagReasons: Array.isArray(item.flagReasons) ? item.flagReasons : [],
       attributes: item.attributes,
       status: item.status,
       createdAt: item.createdAt,
@@ -230,12 +234,22 @@ export class DataStore {
     const lostItem = this.getItemById(match.lostItemId);
     const foundItem = this.getItemById(match.foundItemId);
 
-    const imageFlagReasons = [];
-    if (lostItem?.imageFlagged && lostItem.imageFlagReason) {
-      imageFlagReasons.push({ side: 'lost', reason: lostItem.imageFlagReason });
+    const matchFlagReasons = Array.isArray(match.flagReasons)
+      ? [...match.flagReasons]
+      : [];
+    if (lostItem?.flagged && Array.isArray(lostItem.flagReasons)) {
+      for (const r of lostItem.flagReasons) {
+        if (!matchFlagReasons.some((existing) => existing.includes(r))) {
+          matchFlagReasons.push(`Lost report: ${r}`);
+        }
+      }
     }
-    if (foundItem?.imageFlagged && foundItem.imageFlagReason) {
-      imageFlagReasons.push({ side: 'found', reason: foundItem.imageFlagReason });
+    if (foundItem?.flagged && Array.isArray(foundItem.flagReasons)) {
+      for (const r of foundItem.flagReasons) {
+        if (!matchFlagReasons.some((existing) => existing.includes(r))) {
+          matchFlagReasons.push(`Found report: ${r}`);
+        }
+      }
     }
 
     return {
@@ -248,10 +262,10 @@ export class DataStore {
       reasoning: match.reasoning,
       matchingAttributes: match.matchingAttributes,
       verificationQuestions: match.verificationQuestions || [],
-      hasFlaggedImage: Boolean(
-        match.imageWarning || lostItem?.imageFlagged || foundItem?.imageFlagged,
-      ),
-      imageFlagReasons,
+      flagged: Boolean(match.flagged || lostItem?.flagged || foundItem?.flagged),
+      flagReasons: matchFlagReasons,
+      failedAttempts: match.failedAttempts || 0,
+      suspiciousClaimant: Boolean(match.suspiciousClaimant),
       status: match.status,
       verificationResult: match.verificationResult,
       meetupSpot: match.meetupSpot || null,

@@ -8,8 +8,10 @@ import { EmailService } from './services/emailService.js';
 import { GeminiService } from './services/geminiService.js';
 import { DataStore } from './store/dataStore.js';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+const __dirname =
+  typeof import.meta?.url === 'string' && import.meta.url
+    ? path.dirname(fileURLToPath(import.meta.url))
+    : path.resolve(process.cwd(), 'src');
 const PUBLIC_DIR = path.resolve(__dirname, '..', 'public');
 
 /**

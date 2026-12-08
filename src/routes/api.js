@@ -5,6 +5,7 @@ import {
   GEMINI_MODEL,
   MATCH_CONFIDENCE_THRESHOLD,
   MAX_IMAGE_BYTES,
+  MAX_IMAGES,
 } from '../config.js';
 import {
   sanitizeAndMaskVerificationId,
@@ -18,7 +19,7 @@ const upload = multer({
   storage: multer.memoryStorage(),
   limits: {
     fileSize: MAX_IMAGE_BYTES,
-    files: 1,
+    files: MAX_IMAGES,
     fields: 20,
   },
 });
@@ -29,11 +30,22 @@ function handleImageUpload(req, res, next) {
     return next();
   }
 
-  upload.single('image')(req, res, (err) => {
+  upload.fields([
+    { name: 'image', maxCount: MAX_IMAGES },
+    { name: 'images', maxCount: MAX_IMAGES },
+  ])(req, res, (err) => {
     if (err) {
       if (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE') {
         return res.status(400).json({
-          error: 'Image exceeds maximum allowed size of 5 MB.',
+          error: 'Each uploaded photo must be 5 MB or smaller.',
+        });
+      }
+      if (
+        err instanceof multer.MulterError &&
+        (err.code === 'LIMIT_FILE_COUNT' || err.code === 'LIMIT_UNEXPECTED_FILE')
+      ) {
+        return res.status(400).json({
+          error: `Maximum ${MAX_IMAGES} photos allowed per report.`,
         });
       }
       return res.status(400).json({
@@ -94,18 +106,32 @@ export function createApiRouter({ store, geminiService, detectiveService, emailS
         });
       }
 
-      let validatedImage = null;
+      const uploadedFiles = [
+        ...(Array.isArray(req.files?.images) ? req.files.images : []),
+        ...(Array.isArray(req.files?.image) ? req.files.image : []),
+      ];
       if (req.file) {
-        const imgCheck = validateImageFile(req.file);
+        uploadedFiles.push(req.file);
+      }
+
+      if (uploadedFiles.length > MAX_IMAGES) {
+        return res.status(400).json({
+          error: `Maximum ${MAX_IMAGES} photos allowed per report.`,
+        });
+      }
+
+      const validatedImages = [];
+      for (const file of uploadedFiles) {
+        const imgCheck = validateImageFile(file);
         if (!imgCheck.valid) {
           return res.status(400).json({ error: imgCheck.error });
         }
-        validatedImage = imgCheck;
+        validatedImages.push(imgCheck);
       }
 
       const outcome = await detectiveService.reportItem(
         payloadCheck.data,
-        validatedImage,
+        validatedImages,
       );
 
       return res.status(201).json({
@@ -228,6 +254,7 @@ export function createApiRouter({ store, geminiService, detectiveService, emailS
       notifications: store.listNotifications(),
       emailMode: emailService ? emailService.getMode() : 'mock-console',
       emailConfigured: emailService ? emailService.isLiveEnabled() : false,
+      emailOutbox: emailService ? emailService.sentLog.slice(0, 20) : [],
     });
   });
 

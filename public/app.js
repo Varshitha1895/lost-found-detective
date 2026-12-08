@@ -6,6 +6,7 @@ import {
   findNearestLandmark,
   formatCoords,
 } from './mapPicker.js';
+import { handleLocalFallback } from './localFallback.js';
 
 const state = {
   allItems: [],
@@ -21,7 +22,7 @@ const state = {
   rematchingItemId: null,
   reportMap: null,
   meetupMap: null,
-  capturedPhotoFile: null,
+  selectedPhotos: [],
   cameraStream: null,
   itemFilterState: {
     lost: { search: '', category: 'All', status: 'all' },
@@ -30,7 +31,6 @@ const state = {
 };
 
 const els = {
-  aiStatusPill: document.getElementById('ai-status-pill'),
   emailStatusPill: document.getElementById('email-status-pill'),
   resetDemoBtn: document.getElementById('reset-demo-btn'),
   statLost: document.getElementById('stat-lost'),
@@ -39,6 +39,7 @@ const els = {
   statRecovered: document.getElementById('stat-recovered'),
   navLostCount: document.getElementById('nav-lost-count'),
   navFoundCount: document.getElementById('nav-found-count'),
+  navNotifCount: document.getElementById('nav-notif-count'),
   navLinks: Array.from(document.querySelectorAll('.main-nav .nav-link[data-nav-route]')),
   viewOverview: document.getElementById('view-overview'),
   viewLost: document.getElementById('view-lost'),
@@ -75,16 +76,19 @@ const els = {
   clearPinBtn: document.getElementById('clear-pin-btn'),
   timestampInput: document.getElementById('item-timestamp'),
   imageInput: document.getElementById('item-image'),
+  photoCountLabel: document.getElementById('photo-count-label'),
   openCameraBtn: document.getElementById('open-camera-btn'),
   cameraPanel: document.getElementById('camera-panel'),
   cameraVideo: document.getElementById('camera-video'),
   snapPhotoBtn: document.getElementById('snap-photo-btn'),
+  retakePhotoBtn: document.getElementById('camera-retake-btn'),
   stopCameraBtn: document.getElementById('stop-camera-btn'),
   cameraStatus: document.getElementById('camera-status'),
   imagePreviewWrap: document.getElementById('image-preview-wrap'),
-  imagePreview: document.getElementById('image-preview'),
+  photoPreviewGrid: document.getElementById('photo-preview-grid'),
   clearImageBtn: document.getElementById('clear-image-btn'),
   verifyIdInput: document.getElementById('verify-id-input'),
+  toastContainer: document.getElementById('toast-container'),
   formFeedback: document.getElementById('form-feedback'),
   submitItemBtn: document.getElementById('submit-item-btn'),
   matchesList: document.getElementById('matches-list'),
@@ -156,6 +160,55 @@ function createEl(tag, className, text) {
   return node;
 }
 
+function showToast(title, message, variant = 'info') {
+  if (!els.toastContainer) return;
+  const toast = createEl('div', `toast-item toast-${variant}`);
+  const header = createEl('div', 'toast-header');
+  header.appendChild(createEl('strong', 'toast-title', title));
+  const closeBtn = createEl('button', 'toast-close', '×');
+  closeBtn.type = 'button';
+  closeBtn.setAttribute('aria-label', 'Dismiss notification');
+  closeBtn.addEventListener('click', () => toast.remove());
+  header.appendChild(closeBtn);
+  toast.appendChild(header);
+  if (message) {
+    toast.appendChild(createEl('p', 'toast-msg', message));
+  }
+  els.toastContainer.appendChild(toast);
+  while (els.toastContainer.children.length > 4) {
+    els.toastContainer.firstElementChild?.remove();
+  }
+  setTimeout(() => {
+    toast.remove();
+  }, 6500);
+}
+
+function getItemImages(item) {
+  if (!item) return [];
+  if (Array.isArray(item.imageDataUrls) && item.imageDataUrls.length > 0) {
+    return item.imageDataUrls.slice(0, 3);
+  }
+  if (item.imageDataUrl) {
+    return [item.imageDataUrl];
+  }
+  return [];
+}
+
+function buildFlagWarningBanner(entity, label = 'Integrity Warning') {
+  if (!entity?.flagged && !entity?.suspiciousClaimant) return null;
+  const reasons = Array.isArray(entity.flagReasons) ? entity.flagReasons.filter(Boolean) : [];
+  const box = createEl('div', 'fraud-warning-banner');
+  const titleText = entity.suspiciousClaimant && !entity.flagged
+    ? 'Suspicious Verification Activity'
+    : label;
+  box.appendChild(createEl('strong', '', `⚠ ${titleText}: `));
+  const body = reasons.length > 0
+    ? reasons.join(' • ')
+    : 'Suspicious pattern detected. Extra ownership verification is required before sharing contact details.';
+  box.appendChild(document.createTextNode(body));
+  return box;
+}
+
 function updateStats(stats) {
   if (!stats) return;
   const lostCount = stats.lostCount ?? 0;
@@ -169,12 +222,25 @@ function updateStats(stats) {
 }
 
 async function fetchJson(url, options = {}) {
-  const res = await fetch(url, options);
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(data.error || `Request failed (${res.status})`);
+  try {
+    const res = await fetch(url, options);
+    const contentType = res.headers.get('content-type') || '';
+    const data = contentType.includes('application/json')
+      ? await res.json().catch(() => ({}))
+      : {};
+    if ((res.status === 404 || res.status === 502 || res.status === 503) && url.startsWith('/api/')) {
+      return handleLocalFallback(url, options);
+    }
+    if (!res.ok) {
+      throw new Error(data.error || `Request failed (${res.status})`);
+    }
+    return data;
+  } catch (err) {
+    if (url.startsWith('/api/') && err?.name === 'TypeError') {
+      return handleLocalFallback(url, options);
+    }
+    throw err;
   }
-  return data;
 }
 
 function parseLocationRoute(pathname = window.location.pathname) {
@@ -355,13 +421,6 @@ async function rematchItem(itemId, itemType, triggerBtn) {
 async function loadHealth() {
   try {
     const health = await fetchJson('/api/health');
-    if (health.geminiConfigured) {
-      els.aiStatusPill.textContent = `Gemini Active (${health.model})`;
-      els.aiStatusPill.className = 'status-pill live';
-    } else {
-      els.aiStatusPill.textContent = 'AI Fallback Mode (No API Key)';
-      els.aiStatusPill.className = 'status-pill fallback';
-    }
     if (els.emailStatusPill) {
       if (health.emailConfigured) {
         els.emailStatusPill.textContent = 'SMTP Email Active';
@@ -373,8 +432,10 @@ async function loadHealth() {
     }
     updateStats(health.stats);
   } catch {
-    els.aiStatusPill.textContent = 'Service Unavailable';
-    els.aiStatusPill.className = 'status-pill';
+    if (els.emailStatusPill) {
+      els.emailStatusPill.textContent = 'Offline Local Mode';
+      els.emailStatusPill.className = 'status-pill fallback';
+    }
   }
 }
 
@@ -456,27 +517,49 @@ function buildProtectedNotice(item) {
   );
 }
 
-function buildImageWarningBanner(item) {
-  if (!item?.imageFlagged) return null;
-  return createEl(
-    'div',
-    'image-warning-banner',
-    `Image Warning: ${item.imageFlagReason || 'Uploaded image appears mismatched or suspicious. Match confidence is capped and verification is required.'}`,
-  );
-}
-
 function buildItemMedia(item) {
-  if (item.imageDataUrl) {
-    const img = createEl('img', 'pakka-photo');
-    img.src = item.imageDataUrl;
-    img.alt = `Uploaded photo of ${item.title}`;
-    return img;
+  const images = getItemImages(item);
+  if (images.length === 0) {
+    return createEl(
+      'div',
+      'pakka-photo-placeholder',
+      `No photo attached • ${item.category} (matched via text & location)`,
+    );
   }
-  return createEl(
-    'div',
-    'pakka-photo-placeholder',
-    `No photo attached • ${item.category}`,
-  );
+
+  const gallery = createEl('div', 'pakka-gallery');
+  const primaryImg = createEl('img', 'pakka-photo');
+  primaryImg.src = images[0];
+  primaryImg.alt = `Uploaded photo 1 of ${item.title}`;
+  gallery.appendChild(primaryImg);
+
+  if (images.length > 1) {
+    const strip = createEl('div', 'pakka-thumb-strip');
+    images.forEach((src, index) => {
+      const thumbBtn = createEl(
+        'button',
+        `pakka-thumb-btn ${index === 0 ? 'is-active' : ''}`,
+      );
+      thumbBtn.type = 'button';
+      thumbBtn.setAttribute('aria-label', `View photo ${index + 1} of ${images.length}`);
+      const thumbImg = createEl('img', 'pakka-thumb-img');
+      thumbImg.src = src;
+      thumbImg.alt = `${item.title} thumbnail ${index + 1}`;
+      thumbBtn.appendChild(thumbImg);
+      thumbBtn.addEventListener('click', () => {
+        primaryImg.src = src;
+        primaryImg.alt = `Uploaded photo ${index + 1} of ${item.title}`;
+        for (const child of strip.children) {
+          child.classList.remove('is-active');
+        }
+        thumbBtn.classList.add('is-active');
+      });
+      strip.appendChild(thumbBtn);
+    });
+    gallery.appendChild(strip);
+  }
+
+  return gallery;
 }
 
 function buildConfidenceBlock(match, rankIndex) {
@@ -488,7 +571,10 @@ function buildConfidenceBlock(match, rankIndex) {
   } else {
     left.appendChild(createEl('span', 'badge badge-info', `Match #${rankIndex + 1}`));
   }
-  left.appendChild(createEl('span', 'confidence-score', `${match.confidenceScore}% AI Match`));
+  if (match.flagged) {
+    left.appendChild(createEl('span', 'badge badge-flagged', 'Flagged Caution'));
+  }
+  left.appendChild(createEl('span', 'confidence-score', `${match.confidenceScore}% Match`));
 
   const bar = createEl('div', 'confidence-bar');
   bar.setAttribute('role', 'progressbar');
@@ -503,11 +589,6 @@ function buildConfidenceBlock(match, rankIndex) {
   wrap.appendChild(left);
 
   wrap.appendChild(buildMatchStatusBadge(match));
-  if (match.hasFlaggedImage) {
-    wrap.appendChild(
-      createEl('span', 'badge badge-warn', 'Image Warning • Score Capped'),
-    );
-  }
   return wrap;
 }
 
@@ -598,15 +679,16 @@ function renderDedicatedView(itemType) {
     } else {
       top.appendChild(createEl('span', 'badge', 'No Matches'));
     }
-    if (item.imageFlagged) {
-      top.appendChild(createEl('span', 'badge badge-warn', 'Flagged Image'));
+    if (item.flagged) {
+      top.appendChild(createEl('span', 'badge badge-flagged', 'Flagged'));
     }
     cardBtn.appendChild(top);
 
     const bodyRow = createEl('div', 'selector-card-body');
-    if (item.imageDataUrl) {
+    const images = getItemImages(item);
+    if (images.length > 0) {
       const thumb = createEl('img', 'selector-thumb');
-      thumb.src = item.imageDataUrl;
+      thumb.src = images[0];
       thumb.alt = item.title;
       bodyRow.appendChild(thumb);
     }
@@ -654,14 +736,18 @@ function renderPakkaPakkanaStage(stageEl, selectedItem) {
       selectedItem.status === 'recovered' ? 'Recovered' : 'Open Report',
     ),
   );
+  if (selectedItem.flagged) {
+    primaryHeader.appendChild(createEl('span', 'badge badge-flagged', 'Flagged Report'));
+  }
   primaryCol.appendChild(primaryHeader);
+
+  const primaryFlagBanner = buildFlagWarningBanner(selectedItem, 'Report Integrity Alert');
+  if (primaryFlagBanner) {
+    primaryCol.appendChild(primaryFlagBanner);
+  }
 
   primaryCol.appendChild(createEl('h3', 'pakka-item-title', selectedItem.title));
   primaryCol.appendChild(buildItemMedia(selectedItem));
-  const primaryImgWarning = buildImageWarningBanner(selectedItem);
-  if (primaryImgWarning) {
-    primaryCol.appendChild(primaryImgWarning);
-  }
   primaryCol.appendChild(buildMetaGrid(selectedItem));
 
   const primaryChips = buildAttributeChips(selectedItem);
@@ -769,7 +855,15 @@ function renderPakkaPakkanaStage(stageEl, selectedItem) {
             counterpart.status === 'recovered' ? 'Recovered' : counterpart.category,
           ),
         );
+        if (counterpart.flagged) {
+          typeRow.appendChild(createEl('span', 'badge badge-flagged', 'Flagged Report'));
+        }
         card.appendChild(typeRow);
+
+        const cpFlagBanner = buildFlagWarningBanner(counterpart, 'Matched Report Alert');
+        if (cpFlagBanner) {
+          card.appendChild(cpFlagBanner);
+        }
 
         card.appendChild(createEl('h4', 'pakka-match-title', counterpart.title));
 
@@ -777,11 +871,6 @@ function renderPakkaPakkanaStage(stageEl, selectedItem) {
         contentSplit.appendChild(buildItemMedia(counterpart));
         contentSplit.appendChild(buildMetaGrid(counterpart));
         card.appendChild(contentSplit);
-
-        const cpImgWarning = buildImageWarningBanner(counterpart);
-        if (cpImgWarning) {
-          card.appendChild(cpImgWarning);
-        }
 
         const cpProtected = buildProtectedNotice(counterpart);
         if (cpProtected) {
@@ -804,6 +893,11 @@ function renderPakkaPakkanaStage(stageEl, selectedItem) {
       reasonBox.appendChild(createEl('strong', '', 'AI Match Reason: '));
       reasonBox.appendChild(document.createTextNode(match.reasoning));
       card.appendChild(reasonBox);
+
+      const matchFlagBanner = buildFlagWarningBanner(match, 'Match Safety Caution');
+      if (matchFlagBanner) {
+        card.appendChild(matchFlagBanner);
+      }
 
       const chipsRow = createEl('div', 'chips-row');
       for (const attr of match.matchingAttributes || []) {
@@ -892,6 +986,9 @@ function renderMatches() {
 
     const top = createEl('div', 'match-top');
     const confWrap = createEl('div', 'confidence-wrap');
+    if (match.flagged) {
+      confWrap.appendChild(createEl('span', 'badge badge-flagged', 'Flagged Caution'));
+    }
     confWrap.appendChild(
       createEl('span', 'confidence-score', `${match.confidenceScore}% Match`),
     );
@@ -909,11 +1006,6 @@ function renderMatches() {
     top.appendChild(confWrap);
 
     top.appendChild(buildMatchStatusBadge(match));
-    if (match.hasFlaggedImage) {
-      top.appendChild(
-        createEl('span', 'badge badge-warn', 'Image Warning • Score Capped'),
-      );
-    }
     card.appendChild(top);
 
     const pairGrid = createEl('div', 'match-pair-grid');
@@ -922,6 +1014,11 @@ function renderMatches() {
     card.appendChild(pairGrid);
 
     card.appendChild(createEl('p', 'match-reasoning', match.reasoning));
+
+    const matchFlagBanner = buildFlagWarningBanner(match, 'Integrity & Fraud Caution');
+    if (matchFlagBanner) {
+      card.appendChild(matchFlagBanner);
+    }
 
     const chipsRow = createEl('div', 'chips-row');
     for (const attr of match.matchingAttributes || []) {
@@ -1054,8 +1151,23 @@ function buildPairBox(label, item, badgeClass) {
     box.appendChild(createEl('p', 'pair-meta', `${label}: Item unavailable`));
     return box;
   }
-  box.appendChild(createEl('span', `badge ${badgeClass}`, label));
+  const top = createEl('div', 'pair-box-top');
+  top.appendChild(createEl('span', `badge ${badgeClass}`, label));
+  if (item.flagged) {
+    top.appendChild(createEl('span', 'badge badge-flagged', 'Flagged'));
+  }
+  const images = getItemImages(item);
+  if (images.length > 0) {
+    top.appendChild(createEl('span', 'badge', `${images.length} photo${images.length === 1 ? '' : 's'}`));
+  }
+  box.appendChild(top);
   box.appendChild(createEl('h3', '', item.title));
+  if (images.length > 0) {
+    const thumb = createEl('img', 'pair-thumb');
+    thumb.src = images[0];
+    thumb.alt = `Photo of ${item.title}`;
+    box.appendChild(thumb);
+  }
   box.appendChild(
     createEl(
       'p',
@@ -1095,19 +1207,28 @@ function renderItems() {
         item.status === 'recovered' ? 'Recovered' : item.category,
       ),
     );
+    if (item.flagged) {
+      top.appendChild(createEl('span', 'badge badge-flagged', 'Flagged'));
+    }
     card.appendChild(top);
 
-    if (item.imageDataUrl) {
+    const images = getItemImages(item);
+    if (images.length > 0) {
+      const thumbWrap = createEl('div', 'item-thumb-wrap');
       const img = createEl('img', 'item-thumb');
-      img.src = item.imageDataUrl;
+      img.src = images[0];
       img.alt = `Uploaded photo of ${item.title}`;
-      card.appendChild(img);
+      thumbWrap.appendChild(img);
+      if (images.length > 1) {
+        const countBadge = createEl('span', 'photo-stack-badge', `${images.length} photos`);
+        thumbWrap.appendChild(countBadge);
+      }
+      card.appendChild(thumbWrap);
     }
 
-    const itemImgWarning = buildImageWarningBanner(item);
-    if (itemImgWarning) {
-      card.appendChild(createEl('span', 'badge badge-warn', 'Suspicious / Mismatched Image'));
-      card.appendChild(itemImgWarning);
+    const itemFlagBanner = buildFlagWarningBanner(item, 'Flagged Report');
+    if (itemFlagBanner) {
+      card.appendChild(itemFlagBanner);
     }
 
     card.appendChild(createEl('h3', '', item.title));
@@ -1161,6 +1282,9 @@ function renderItems() {
 
 function renderNotifications() {
   els.notificationsList.replaceChildren();
+  if (els.navNotifCount) {
+    els.navNotifCount.textContent = String(state.notifications.length);
+  }
 
   if (state.notifications.length === 0) {
     const empty = createEl('li', 'empty-state', 'No recovery notifications yet.');
@@ -1169,15 +1293,20 @@ function renderNotifications() {
   }
 
   for (const note of state.notifications) {
-    const li = createEl(
-      'li',
-      `notification-item ${note.type === 'recovery_approved' ? 'approved' : ''}`,
-    );
+    const typeClass =
+      note.type === 'recovery_approved'
+        ? 'approved'
+        : note.type === 'fraud_warning' || note.type === 'verification_failed'
+          ? 'warning'
+          : '';
+    const li = createEl('li', `notification-item ${typeClass}`);
     li.appendChild(createEl('p', 'notification-title', note.title));
     li.appendChild(createEl('p', 'notification-msg', note.message));
-    const emailTag = note.emailStatus
-      ? ` • Email: ${note.emailStatus} (${note.emailMode || 'mock-console'})`
-      : '';
+    const deliveryMode =
+      note.emailMode === 'smtp-live' || note.emailMode === 'smtp'
+        ? 'SMTP live email'
+        : 'Outbox / Console fallback (no SMTP configured)';
+    const emailTag = note.emailStatus ? ` • Email: ${note.emailStatus} (${deliveryMode})` : '';
     li.appendChild(
       createEl(
         'p',
@@ -1337,11 +1466,11 @@ function openVerifyModal(match, triggerEl) {
   state.activeMatchId = match.id;
   state.lastFocusedTrigger = triggerEl || null;
 
-  els.verifyModalSubtitle.textContent = `${match.confidenceScore}% AI Match — Answer 3 verification questions to prove ownership.`;
-  const imageCaution = match.hasFlaggedImage
-    ? ' ⚠️ Caution: One report has a flagged/mismatched image, so verification is strictly required before unlocking contact details.'
+  els.verifyModalSubtitle.textContent = `${match.confidenceScore}% Match — Answer 3 verification questions to prove ownership.`;
+  const flagSuffix = match.flagged || match.suspiciousClaimant
+    ? ` Caution: ${(match.flagReasons || ['Flagged activity detected']).join('; ')}. Failed attempts: ${match.failedAttempts || 0}.`
     : '';
-  els.verifyContext.textContent = `Claiming Found Item: "${match.foundItem?.title || 'Found Item'}" (matched against Lost report "${match.lostItem?.title || 'Lost Item'}"). Tip for demo testing: check the matching Lost item description to answer as the owner.${imageCaution}`;
+  els.verifyContext.textContent = `Claiming Found Item: "${match.foundItem?.title || 'Found Item'}" (matched against Lost report "${match.lostItem?.title || 'Lost Item'}").${flagSuffix} Contact details stay hidden until verified.`;
 
   els.verifyQuestionsContainer.replaceChildren();
   (match.verificationQuestions || []).forEach((question, index) => {
@@ -1594,6 +1723,8 @@ function bindDedicatedFilters(itemType, searchEl, categoryEl, statusEl) {
 bindDedicatedFilters('lost', els.lostSearch, els.lostFilterCategory, els.lostFilterStatus);
 bindDedicatedFilters('found', els.foundSearch, els.foundFilterCategory, els.foundFilterStatus);
 
+const MAX_SELECTED_PHOTOS = 3;
+
 function stopCameraStream() {
   if (state.cameraStream) {
     for (const track of state.cameraStream.getTracks()) {
@@ -1609,29 +1740,136 @@ function stopCameraStream() {
   }
 }
 
-els.imageInput.addEventListener('change', () => {
-  const file = els.imageInput.files?.[0];
-  if (!file) {
-    if (!state.capturedPhotoFile) {
-      els.imagePreviewWrap.hidden = true;
-    }
+function readFileAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Failed to read photo preview'));
+    reader.readAsDataURL(file);
+  });
+}
+
+function renderPhotoPreviews() {
+  const count = state.selectedPhotos.length;
+  if (els.photoCountLabel) {
+    els.photoCountLabel.textContent = `${count} / ${MAX_SELECTED_PHOTOS} photos`;
+  }
+  if (els.retakePhotoBtn) {
+    els.retakePhotoBtn.hidden = !state.selectedPhotos.some((p) => p.source === 'camera');
+  }
+  if (!els.imagePreviewWrap || !els.photoPreviewGrid) return;
+
+  els.photoPreviewGrid.replaceChildren();
+  if (count === 0) {
+    els.imagePreviewWrap.hidden = true;
     return;
   }
-  state.capturedPhotoFile = null;
+
+  els.imagePreviewWrap.hidden = false;
+  state.selectedPhotos.forEach((entry, index) => {
+    const card = createEl('div', 'photo-thumb-card');
+    const img = createEl('img', 'photo-thumb-img');
+    img.src = entry.dataUrl;
+    img.alt = `Selected photo ${index + 1}`;
+    card.appendChild(img);
+
+    const meta = createEl('div', 'photo-thumb-meta');
+    meta.appendChild(
+      createEl(
+        'span',
+        'photo-thumb-label',
+        index === 0 ? 'Primary Photo' : `Photo ${index + 1}`,
+      ),
+    );
+    card.appendChild(meta);
+
+    const actions = createEl('div', 'photo-thumb-actions');
+    if (index > 0) {
+      const promoteBtn = createEl('button', 'btn btn-secondary btn-xs', 'Make Primary');
+      promoteBtn.type = 'button';
+      promoteBtn.addEventListener('click', () => {
+        const [moved] = state.selectedPhotos.splice(index, 1);
+        state.selectedPhotos.unshift(moved);
+        renderPhotoPreviews();
+      });
+      actions.appendChild(promoteBtn);
+    }
+
+    const removeBtn = createEl('button', 'btn btn-secondary btn-xs', 'Remove');
+    removeBtn.type = 'button';
+    removeBtn.setAttribute('aria-label', `Remove photo ${index + 1}`);
+    removeBtn.addEventListener('click', () => {
+      state.selectedPhotos.splice(index, 1);
+      renderPhotoPreviews();
+    });
+    actions.appendChild(removeBtn);
+    card.appendChild(actions);
+
+    els.photoPreviewGrid.appendChild(card);
+  });
+}
+
+async function addPhotoEntry(file, source, previewDataUrl = null) {
+  if (!file) return false;
+  if (state.selectedPhotos.length >= MAX_SELECTED_PHOTOS) {
+    showToast(
+      'Photo limit reached',
+      `Up to ${MAX_SELECTED_PHOTOS} photos can be attached per report.`,
+      'warning',
+    );
+    return false;
+  }
+  const dataUrl = previewDataUrl || (await readFileAsDataUrl(file));
+  state.selectedPhotos.push({ file, dataUrl, source });
+  renderPhotoPreviews();
+  return true;
+}
+
+els.imageInput.addEventListener('change', async () => {
+  const files = Array.from(els.imageInput.files || []);
+  if (files.length === 0) return;
+
   stopCameraStream();
-  const reader = new FileReader();
-  reader.onload = () => {
-    els.imagePreview.src = String(reader.result);
-    els.imagePreviewWrap.hidden = false;
-  };
-  reader.readAsDataURL(file);
+  let added = 0;
+  for (const file of files) {
+    if (state.selectedPhotos.length >= MAX_SELECTED_PHOTOS) {
+      showToast(
+        'Photo limit (3)',
+        `Only the first ${MAX_SELECTED_PHOTOS} photos were kept.`,
+        'warning',
+      );
+      break;
+    }
+    try {
+      await addPhotoEntry(file, 'upload');
+      added += 1;
+    } catch {
+      // ignore unreadable image preview
+    }
+  }
+  els.imageInput.value = '';
+  if (added > 0) {
+    showToast(
+      'Photo Attached',
+      `${state.selectedPhotos.length} / ${MAX_SELECTED_PHOTOS} optional photo(s) ready.`,
+      'info',
+    );
+  }
 });
 
 els.openCameraBtn?.addEventListener('click', async () => {
+  if (state.selectedPhotos.length >= MAX_SELECTED_PHOTOS) {
+    showToast(
+      'Maximum Photos Attached',
+      `Remove a photo before snapping another (limit ${MAX_SELECTED_PHOTOS}).`,
+      'warning',
+    );
+    return;
+  }
   if (!navigator.mediaDevices?.getUserMedia) {
     els.cameraPanel.hidden = false;
     els.cameraStatus.textContent =
-      'Live camera is unavailable in this browser/context. Please upload a JPEG or PNG photo instead.';
+      'Live camera is unavailable in this browser/context. Please upload JPEG or PNG files instead (or submit without photos).';
     return;
   }
 
@@ -1644,16 +1882,18 @@ els.openCameraBtn?.addEventListener('click', async () => {
     });
     state.cameraStream = stream;
     els.cameraVideo.srcObject = stream;
-    els.cameraStatus.textContent = 'Camera ready. Center the item and click "Snap Photo".';
+    els.cameraStatus.textContent = `Camera ready (${state.selectedPhotos.length}/${MAX_SELECTED_PHOTOS} photos). Click "Snap Photo" to capture.`;
   } catch {
     els.cameraStatus.textContent =
-      'Camera permission denied or no camera detected. You can safely upload a JPEG/PNG file instead.';
+      'Camera permission denied or no camera detected. You can upload JPEG/PNG files instead or submit with 0 photos.';
   }
 });
 
 async function optimizeImageForUpload(file) {
   const MAX_DIRECT_BYTES = 900 * 1024;
-  if (!file || file.size <= MAX_DIRECT_BYTES) {
+  const isAllowedMime =
+    file?.type === 'image/jpeg' || file?.type === 'image/png';
+  if (!file || (isAllowedMime && file.size <= MAX_DIRECT_BYTES)) {
     return file;
   }
 
@@ -1695,6 +1935,10 @@ els.snapPhotoBtn?.addEventListener('click', () => {
     els.cameraStatus.textContent = 'Camera feed not ready yet. Please wait or upload an image file.';
     return;
   }
+  if (state.selectedPhotos.length >= MAX_SELECTED_PHOTOS) {
+    els.cameraStatus.textContent = `Maximum ${MAX_SELECTED_PHOTOS} photos attached. Close camera or remove one to retake.`;
+    return;
+  }
 
   const maxDim = 1280;
   const scale = Math.min(
@@ -1708,31 +1952,48 @@ els.snapPhotoBtn?.addEventListener('click', () => {
   ctx.drawImage(els.cameraVideo, 0, 0, canvas.width, canvas.height);
 
   canvas.toBlob(
-    (blob) => {
+    async (blob) => {
       if (!blob) {
         els.cameraStatus.textContent = 'Could not capture photo. Please try again or upload a file.';
         return;
       }
-      state.capturedPhotoFile = new File([blob], 'camera_capture_item.jpg', {
+      const nextIndex = state.selectedPhotos.length + 1;
+      const capturedFile = new File([blob], `camera_capture_item_${nextIndex}.jpg`, {
         type: 'image/jpeg',
       });
+      await addPhotoEntry(capturedFile, 'camera', canvas.toDataURL('image/jpeg', 0.85));
       els.imageInput.value = '';
-      els.imagePreview.src = canvas.toDataURL('image/jpeg', 0.85);
-      els.imagePreviewWrap.hidden = false;
-      stopCameraStream();
+      if (state.selectedPhotos.length >= MAX_SELECTED_PHOTOS) {
+        els.cameraStatus.textContent = `Captured ${MAX_SELECTED_PHOTOS}/${MAX_SELECTED_PHOTOS} photos.`;
+        stopCameraStream();
+      } else {
+        els.cameraStatus.textContent = `Captured photo ${state.selectedPhotos.length}/${MAX_SELECTED_PHOTOS}. Snap another angle or click "Close Camera".`;
+      }
     },
     'image/jpeg',
     0.85,
   );
 });
 
+els.retakePhotoBtn?.addEventListener('click', () => {
+  for (let i = state.selectedPhotos.length - 1; i >= 0; i -= 1) {
+    if (state.selectedPhotos[i].source === 'camera') {
+      state.selectedPhotos.splice(i, 1);
+      renderPhotoPreviews();
+      if (els.cameraStatus) {
+        els.cameraStatus.textContent = `Removed last shot (${state.selectedPhotos.length}/${MAX_SELECTED_PHOTOS}). Click "Snap Photo" to retake.`;
+      }
+      return;
+    }
+  }
+});
+
 els.stopCameraBtn?.addEventListener('click', stopCameraStream);
 
 els.clearImageBtn.addEventListener('click', () => {
   els.imageInput.value = '';
-  state.capturedPhotoFile = null;
-  els.imagePreview.src = '';
-  els.imagePreviewWrap.hidden = true;
+  state.selectedPhotos = [];
+  renderPhotoPreviews();
   stopCameraStream();
 });
 
@@ -1753,10 +2014,11 @@ els.reportForm.addEventListener('submit', async (event) => {
   }
 
   const formData = new FormData(els.reportForm);
-  const selectedFile = els.imageInput.files?.[0] || state.capturedPhotoFile;
-  if (selectedFile) {
-    const optimized = await optimizeImageForUpload(selectedFile);
-    formData.set('image', optimized);
+  formData.delete('image');
+  formData.delete('images');
+  for (const entry of state.selectedPhotos.slice(0, MAX_SELECTED_PHOTOS)) {
+    const optimized = await optimizeImageForUpload(entry.file);
+    formData.append('images', optimized);
   }
   const rawTimestamp = formData.get('timestamp');
   if (typeof rawTimestamp === 'string' && rawTimestamp) {
@@ -1765,7 +2027,7 @@ els.reportForm.addEventListener('submit', async (event) => {
   }
 
   els.submitItemBtn.disabled = true;
-  els.submitItemBtn.textContent = 'Analyzing with AI Detective...';
+  els.submitItemBtn.textContent = 'Submitting & Checking Matches...';
 
   try {
     const result = await fetchJson('/api/items', {
@@ -1782,16 +2044,14 @@ els.reportForm.addEventListener('submit', async (event) => {
     }
 
     els.formFeedback.replaceChildren();
-    els.formFeedback.className = newItem?.imageFlagged
-      ? 'feedback-banner info'
-      : 'feedback-banner success';
+    els.formFeedback.className = newItem?.flagged ? 'feedback-banner error' : 'feedback-banner success';
     const emailCount = result.emailAlerts?.length || 1;
-    const warningSuffix = newItem?.imageFlagged
-      ? ` ⚠️ Image Flagged: ${newItem.imageFlagReason} (match confidence capped).`
+    const flagSummary = newItem?.flagged
+      ? ` ⚠ Flagged notice: ${(newItem.flagReasons || []).join(' • ')}`
       : '';
     els.formFeedback.appendChild(
       document.createTextNode(
-        `${result.message} (${result.analysisMode}) — ${matchCount} potential match${matchCount === 1 ? '' : 'es'} detected. Email alerts (${result.emailMode || 'mock-console'}): ${emailCount} ${result.emailStatus || 'sent'}.${warningSuffix} `,
+        `${result.message} — ${matchCount} potential match${matchCount === 1 ? '' : 'es'} detected. Email alerts (${result.emailMode || 'mock-console'}): ${emailCount} ${result.emailStatus || 'sent'}.${flagSummary} `,
       ),
     );
     if (newItem?.id && (newItem.type === 'lost' || newItem.type === 'found')) {
@@ -1807,20 +2067,41 @@ els.reportForm.addEventListener('submit', async (event) => {
     }
     els.formFeedback.hidden = false;
 
+    if (newItem?.flagged) {
+      showToast(
+        'Integrity Warning',
+        (newItem.flagReasons || ['Suspicious report pattern flagged.'])[0],
+        'warning',
+      );
+    } else {
+      showToast(
+        'Report Submitted',
+        `${matchCount} potential match${matchCount === 1 ? '' : 'es'} found • Email alert: ${result.emailStatus || 'sent'}.`,
+        'success',
+      );
+    }
+    if (matchCount > 0) {
+      showToast(
+        'Match Found',
+        `${matchCount} side-by-side match${matchCount === 1 ? '' : 'es'} ready for ownership verification.`,
+        'info',
+      );
+    }
+
     els.reportForm.reset();
     setDefaultTimestamp();
     setReportCoordinates(null);
-    state.capturedPhotoFile = null;
+    state.selectedPhotos = [];
+    renderPhotoPreviews();
     stopCameraStream();
-    els.imagePreview.src = '';
-    els.imagePreviewWrap.hidden = true;
 
     await loadAllData();
   } catch (err) {
     showBanner(els.formFeedback, err.message, 'error');
+    showToast('Submission Error', err.message, 'error');
   } finally {
     els.submitItemBtn.disabled = false;
-    els.submitItemBtn.textContent = 'Submit Report & Run AI Detective';
+    els.submitItemBtn.textContent = 'Submit Lost / Found Report';
   }
 });
 
@@ -1882,11 +2163,21 @@ els.verifyForm.addEventListener('submit', async (event) => {
       });
       els.verifyHandoffPanel.appendChild(meetupCta);
       els.verifyHandoffPanel.hidden = false;
+      showToast(
+        'Ownership Verified',
+        `Recovery Code: ${response.evaluation.recoveryCode}. Contacts & meetup map unlocked!`,
+        'success',
+      );
     } else {
       showBanner(
         els.verifyResultBanner,
         `REJECTED (${response.evaluation.score}%): ${response.evaluation.reasoning}`,
         'error',
+      );
+      showToast(
+        'Verification Not Approved',
+        `Score ${response.evaluation.score}% — please review your details carefully.`,
+        'warning',
       );
     }
 
@@ -1938,6 +2229,11 @@ els.meetupForm.addEventListener('submit', async (event) => {
     showBanner(
       els.meetupFeedback,
       `Meetup spot confirmed at "${res.meetupSpot.locationName}". Both parties notified!`,
+      'success',
+    );
+    showToast(
+      'Meetup Confirmed',
+      `Safe meetup at "${res.meetupSpot.locationName}" (${res.emailStatus || 'sent'}).`,
       'success',
     );
     await loadAllData();
@@ -2028,6 +2324,7 @@ if (initialLocation.route === 'lost' && initialLocation.itemId) {
 }
 
 setDefaultTimestamp();
+renderPhotoPreviews();
 initReportMap();
 applyRouteView();
 loadHealth();
