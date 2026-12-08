@@ -2,10 +2,16 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   isValidEmail,
+  isValidPhone,
+  maskCoordinates,
   maskEmail,
+  maskLocation,
+  maskPhone,
+  sanitizeAndMaskVerificationId,
   sanitizeText,
   validateImageFile,
   validateItemPayload,
+  validateMeetupPayload,
   validateVerificationAnswers,
 } from '../src/utils/validation.js';
 
@@ -98,4 +104,92 @@ test('validateVerificationAnswers requires exactly 3 non-empty strings', () => {
       .valid,
     true,
   );
+});
+
+test('phone validation, masking, coordinates, and meetup validation work cleanly', () => {
+  assert.equal(isValidPhone('+1 (555) 234-5678'), true);
+  assert.equal(isValidPhone('9876543210'), true);
+  assert.equal(isValidPhone('123'), false);
+  assert.equal(isValidPhone('abc-123-4567'), false);
+  assert.equal(maskPhone('+1 (555) 234-5678'), '+***-***-5678');
+
+  const withPhoneAndCoords = validateItemPayload({
+    type: 'found',
+    title: 'Silver Water Bottle',
+    category: 'Accessories',
+    description: 'Insulated silver water bottle with campus astronomy sticker.',
+    location: 'Science Building Atrium',
+    timestamp: new Date().toISOString(),
+    contactEmail: 'finder@campus.edu',
+    contactPhone: '+1 (555) 321-7654',
+    latitude: '37.4292',
+    longitude: '-122.1695',
+  });
+  assert.equal(withPhoneAndCoords.valid, true);
+  assert.equal(withPhoneAndCoords.data.contactPhone, '+1 (555) 321-7654');
+  assert.deepEqual(withPhoneAndCoords.data.coordinates, {
+    latitude: 37.4292,
+    longitude: -122.1695,
+  });
+
+  const invalidCoords = validateItemPayload({
+    type: 'lost',
+    title: 'Keys on Lanyard',
+    category: 'Accessories',
+    description: 'Silver key set on blue lanyard lost near library steps.',
+    location: 'Main Library',
+    timestamp: new Date().toISOString(),
+    contactEmail: 'student@campus.edu',
+    contactPhone: '123',
+    latitude: '120',
+  });
+  assert.equal(invalidCoords.valid, false);
+  assert.ok(invalidCoords.errors.length >= 2);
+
+  const meetupOk = validateMeetupPayload({
+    locationName: 'Campus Security Desk',
+    latitude: 37.4262,
+    longitude: -122.1698,
+    notes: 'Ask for desk officer',
+  });
+  assert.equal(meetupOk.valid, true);
+  assert.equal(meetupOk.data.locationName, 'Campus Security Desk');
+  assert.deepEqual(meetupOk.data.coordinates, {
+    latitude: 37.4262,
+    longitude: -122.1698,
+  });
+});
+
+test('location masking, coordinate generalization, and safe Aadhar/Campus ID masking protect privacy', () => {
+  const maskedLoc = maskLocation('Main Campus Library - 2nd Floor Room 204');
+  assert.equal(maskedLoc.includes('204'), false);
+  assert.equal(maskedLoc.includes('2nd'), false);
+  assert.match(maskedLoc, /area/i);
+
+  assert.deepEqual(
+    maskCoordinates({ latitude: 37.4292, longitude: -122.1695 }),
+    { latitude: 37.43, longitude: -122.17 },
+  );
+
+  // Raw 12-digit Aadhar is stripped to last 4 digits only
+  const fullAadhar = sanitizeAndMaskVerificationId('1234 5678 9012');
+  assert.equal(fullAadhar.valid, true);
+  assert.equal(fullAadhar.idType, 'aadhar-last4');
+  assert.equal(fullAadhar.maskedId, 'Aadhar •••• •••• 9012');
+  assert.equal(fullAadhar.maskedId.includes('1234'), false);
+
+  // Last 4 digits or masked Aadhar accepted cleanly
+  const last4Aadhar = sanitizeAndMaskVerificationId('XXXX-XXXX-4321');
+  assert.equal(last4Aadhar.valid, true);
+  assert.equal(last4Aadhar.maskedId, 'Aadhar •••• •••• 4321');
+
+  // Campus ID masked safely
+  const campusId = sanitizeAndMaskVerificationId('STU-2026-4819');
+  assert.equal(campusId.valid, true);
+  assert.equal(campusId.idType, 'campus-id');
+  assert.equal(campusId.maskedId, 'Campus ID ST***4819');
+
+  // Invalid ID rejected
+  const badId = sanitizeAndMaskVerificationId('12345');
+  assert.equal(badId.valid, false);
 });

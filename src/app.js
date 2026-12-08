@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { getConfig } from './config.js';
 import { createApiRouter } from './routes/api.js';
 import { DetectiveService } from './services/detectiveService.js';
+import { EmailService } from './services/emailService.js';
 import { GeminiService } from './services/geminiService.js';
 import { DataStore } from './store/dataStore.js';
 
@@ -18,13 +19,13 @@ function securityHeaders(_req, res, next) {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=(self)');
   res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
   res.setHeader(
     'Content-Security-Policy',
     [
       "default-src 'self'",
-      "img-src 'self' data:",
+      "img-src 'self' data: https://*.tile.openstreetmap.org",
       "style-src 'self' 'unsafe-inline'",
       "script-src 'self'",
       "connect-src 'self'",
@@ -50,8 +51,15 @@ export function createApp(options = {}) {
       model: config.geminiModel,
       client: options.geminiClient || null,
     });
+  const emailService =
+    options.emailService ||
+    new EmailService({
+      ...(options.smtp || config.smtp),
+      transporter: options.emailTransporter || null,
+    });
   const detectiveService =
-    options.detectiveService || new DetectiveService({ store, geminiService });
+    options.detectiveService ||
+    new DetectiveService({ store, geminiService, emailService });
 
   const app = express();
   app.disable('x-powered-by');
@@ -60,7 +68,7 @@ export function createApp(options = {}) {
 
   app.use(
     '/api',
-    createApiRouter({ store, geminiService, detectiveService }),
+    createApiRouter({ store, geminiService, detectiveService, emailService }),
   );
 
   app.use(express.static(PUBLIC_DIR));
@@ -98,5 +106,5 @@ export function createApp(options = {}) {
     });
   });
 
-  return { app, store, geminiService, detectiveService };
+  return { app, store, geminiService, emailService, detectiveService };
 }

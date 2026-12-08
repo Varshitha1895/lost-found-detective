@@ -18,8 +18,10 @@ export function createSeedData(now = Date.now()) {
       publicSummary:
         'Navy blue Dell laptop backpack lost near Main Campus Library 2nd floor.',
       location: 'Main Campus Library - 2nd Floor',
+      coordinates: { latitude: 37.4268, longitude: -122.1672 },
       timestamp: hoursAgo(4),
       contactEmail: 'maya.lin@campus.edu',
+      contactPhone: '+1 (555) 234-8910',
       imageDataUrl: null,
       imageMimeType: null,
       attributes: {
@@ -44,8 +46,10 @@ export function createSeedData(now = Date.now()) {
       publicSummary:
         'Blue Dell laptop backpack turned in from Main Library 2nd Floor East Wing. Subtle identifying contents secured for verification.',
       location: 'Main Library 2nd Floor East Wing',
+      coordinates: { latitude: 37.4271, longitude: -122.1667 },
       timestamp: hoursAgo(3.2),
       contactEmail: 'library.desk@campus.edu',
+      contactPhone: '+1 (555) 890-1122',
       imageDataUrl: null,
       imageMimeType: null,
       attributes: {
@@ -70,8 +74,10 @@ export function createSeedData(now = Date.now()) {
       publicSummary:
         'Campus student ID card on a lanyard lost near Engineering Hall.',
       location: 'Engineering Hall Lobby',
+      coordinates: { latitude: 37.4284, longitude: -122.1731 },
       timestamp: hoursAgo(6),
       contactEmail: 'maya.chen@campus.edu',
+      contactPhone: '+1 (555) 412-7734',
       imageDataUrl: null,
       imageMimeType: null,
       attributes: {
@@ -96,8 +102,10 @@ export function createSeedData(now = Date.now()) {
       publicSummary:
         'Student ID card in transparent sleeve turned in at Engineering Hall Coffee Kiosk. Lanyard and attached details secured for verification.',
       location: 'Engineering Hall Coffee Kiosk',
+      coordinates: { latitude: 37.4281, longitude: -122.1726 },
       timestamp: hoursAgo(5.1),
       contactEmail: 'eng.security@campus.edu',
+      contactPhone: '+1 (555) 890-3344',
       imageDataUrl: null,
       imageMimeType: null,
       attributes: {
@@ -122,8 +130,10 @@ export function createSeedData(now = Date.now()) {
       publicSummary:
         'Matte black Sony wireless earbuds charging case lost at Recreation Center bleachers.',
       location: 'University Recreation Center Bleachers',
+      coordinates: { latitude: 37.4252, longitude: -122.1645 },
       timestamp: hoursAgo(2.5),
       contactEmail: 'jordan.patel@campus.edu',
+      contactPhone: '+1 (555) 673-2091',
       imageDataUrl: null,
       imageMimeType: null,
       attributes: {
@@ -148,8 +158,10 @@ export function createSeedData(now = Date.now()) {
       publicSummary:
         'Matte black Sony wireless earbuds case recovered at Campus Rec Center bleachers. Wear marks and internal details secured for verification.',
       location: 'Campus Rec Center - Court 2 Bleachers',
+      coordinates: { latitude: 37.4255, longitude: -122.164 },
       timestamp: hoursAgo(1.9),
       contactEmail: 'reccenter.front@campus.edu',
+      contactPhone: '+1 (555) 890-5566',
       imageDataUrl: null,
       imageMimeType: null,
       attributes: {

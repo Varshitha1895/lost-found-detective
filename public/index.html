@@ -25,6 +25,9 @@
         <div id="ai-status-pill" class="status-pill" aria-live="polite">
           Checking AI status...
         </div>
+        <div id="email-status-pill" class="status-pill" aria-live="polite">
+          Checking Email...
+        </div>
         <button
           id="reset-demo-btn"
           type="button"
@@ -268,19 +271,6 @@
 
         <div class="form-row-2">
           <div class="form-field">
-            <label for="item-location">Campus Location <span class="required-mark" aria-hidden="true">*</span></label>
-            <input
-              id="item-location"
-              name="location"
-              type="text"
-              required
-              minlength="2"
-              maxlength="150"
-              placeholder="e.g., Main Library 2nd Floor"
-            />
-          </div>
-
-          <div class="form-field">
             <label for="item-email">Contact Email <span class="required-mark" aria-hidden="true">*</span></label>
             <input
               id="item-email"
@@ -291,6 +281,96 @@
               placeholder="you@campus.edu"
             />
           </div>
+
+          <div class="form-field">
+            <label for="item-phone">Phone Number <span class="required-mark" aria-hidden="true">*</span></label>
+            <input
+              id="item-phone"
+              name="contactPhone"
+              type="tel"
+              required
+              maxlength="32"
+              placeholder="e.g., +1 (555) 234-5678"
+            />
+          </div>
+        </div>
+        <p class="field-hint">
+          Privacy protection: Raw email, phone numbers, and exact location spots are masked publicly until ownership verification succeeds.
+        </p>
+
+        <div class="form-field">
+          <label for="item-verification-id">Optional Verification ID (Masked Aadhar Last-4 or Campus ID)</label>
+          <input
+            id="item-verification-id"
+            name="verificationId"
+            type="text"
+            maxlength="32"
+            autocomplete="off"
+            placeholder="e.g., 9012 or XXXX-XXXX-9012 or STU-2026-4819"
+          />
+          <p class="field-hint">
+            Safety guarantee: Full 12-digit Aadhar numbers are automatically stripped to the last 4 digits and never stored or exposed raw.
+          </p>
+        </div>
+
+        <div class="form-field">
+          <label for="item-location">Campus / Area Landmark <span class="required-mark" aria-hidden="true">*</span></label>
+          <input
+            id="item-location"
+            name="location"
+            type="text"
+            required
+            minlength="2"
+            maxlength="150"
+            placeholder="e.g., Main Library 2nd Floor"
+          />
+        </div>
+
+        <div class="map-picker-block">
+          <div class="map-picker-header">
+            <span class="map-picker-title">Pin Location on Map (Optional / Offline Fallback Supported)</span>
+            <div class="map-picker-actions">
+              <button id="use-gps-btn" type="button" class="btn btn-secondary btn-small">
+                Use My GPS
+              </button>
+              <button id="clear-pin-btn" type="button" class="btn btn-secondary btn-small">
+                Clear Pin
+              </button>
+            </div>
+          </div>
+
+          <div id="report-landmark-chips" class="chips-row map-presets-row" aria-label="Campus landmark presets"></div>
+          <div id="report-map-container" class="map-container"></div>
+
+          <div class="form-row-2 map-coords-row">
+            <div class="form-field">
+              <label for="item-latitude">Latitude (Fallback)</label>
+              <input
+                id="item-latitude"
+                name="latitude"
+                type="number"
+                step="any"
+                min="-90"
+                max="90"
+                placeholder="e.g., 37.4268"
+              />
+            </div>
+            <div class="form-field">
+              <label for="item-longitude">Longitude (Fallback)</label>
+              <input
+                id="item-longitude"
+                name="longitude"
+                type="number"
+                step="any"
+                min="-180"
+                max="180"
+                placeholder="e.g., -122.1672"
+              />
+            </div>
+          </div>
+          <p id="report-map-status" class="field-hint">
+            Click anywhere on the map or pick a campus landmark preset to drop a pin.
+          </p>
         </div>
 
         <div class="form-field">
@@ -312,17 +392,41 @@
         </div>
 
         <div class="form-field">
-          <label for="item-image">Optional Photo (JPEG or PNG, max 5 MB)</label>
-          <input
-            id="item-image"
-            name="image"
-            type="file"
-            accept="image/jpeg,image/png"
-            aria-describedby="image-hint"
-          />
+          <label for="item-image">Optional Photo (Upload JPEG/PNG or Use Live Camera)</label>
+          <div class="photo-input-row">
+            <input
+              id="item-image"
+              name="image"
+              type="file"
+              accept="image/jpeg,image/png"
+              aria-describedby="image-hint"
+            />
+            <button
+              id="open-camera-btn"
+              type="button"
+              class="btn btn-secondary btn-small"
+              aria-label="Open device camera to snap item photo"
+            >
+              Use Camera
+            </button>
+          </div>
           <p id="image-hint" class="field-hint">
-            Gemini 2.5 Flash analyzes uploaded photos alongside your description.
+            Gemini 2.5 Flash checks photo-to-item alignment and flags suspicious, stock, or mismatched images.
           </p>
+
+          <div id="camera-panel" class="camera-panel" hidden>
+            <video id="camera-video" class="camera-video" autoplay playsinline muted></video>
+            <div class="camera-actions">
+              <button id="snap-photo-btn" type="button" class="btn btn-primary btn-small">
+                Snap Photo
+              </button>
+              <button id="stop-camera-btn" type="button" class="btn btn-secondary btn-small">
+                Close Camera
+              </button>
+            </div>
+            <p id="camera-status" class="field-hint" aria-live="polite"></p>
+          </div>
+
           <div id="image-preview-wrap" class="image-preview-wrap" hidden>
             <img id="image-preview" alt="Selected item preview" class="image-preview" />
             <button
@@ -442,7 +546,24 @@
       <form id="verify-form" class="verify-form" novalidate>
         <div id="verify-questions-container" class="questions-stack"></div>
 
+        <div class="form-field">
+          <label for="verify-id-input">Optional Safety ID Check (Last-4 Aadhar or Campus ID)</label>
+          <input
+            id="verify-id-input"
+            name="verificationId"
+            type="text"
+            maxlength="32"
+            autocomplete="off"
+            placeholder="e.g., 9012 or STU-2026-4819 (masked automatically)"
+          />
+          <p class="field-hint">
+            Optional extra trust check. Only masked last-4 digits are kept.
+          </p>
+        </div>
+
         <div id="verify-result-banner" class="feedback-banner" role="status" aria-live="polite" hidden></div>
+
+        <div id="verify-handoff-panel" class="verify-handoff-panel" hidden></div>
 
         <div class="modal-actions">
           <button
@@ -459,6 +580,107 @@
           >
             Submit Answers to AI Judge
           </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Verified Match Location Pins & Meetup Spot Coordinator Modal -->
+  <div
+    id="meetup-modal"
+    class="modal-backdrop"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="meetup-modal-title"
+    hidden
+  >
+    <div class="modal-card modal-card-wide">
+      <div class="modal-header">
+        <div>
+          <h2 id="meetup-modal-title">Coordinate Meetup Spot &amp; View Pins</h2>
+          <p id="meetup-modal-subtitle" class="modal-subtitle"></p>
+        </div>
+        <button
+          id="close-meetup-btn"
+          type="button"
+          class="btn btn-secondary btn-small"
+          aria-label="Close meetup coordinator dialog"
+        >
+          Close
+        </button>
+      </div>
+
+      <div id="meetup-contacts-box" class="handoff-contacts-grid"></div>
+
+      <div class="safety-tip-banner" role="note">
+        <strong>Customer Safety Recommendation:</strong> Always choose a well-lit, staffed public meetup spot (such as Campus Security Desk, Main Library Info Desk, or Student Center Reception) and verify the Recovery Code before handover.
+      </div>
+
+      <div class="meetup-map-section">
+        <div class="map-picker-header">
+          <span class="map-picker-title">Location Pins (L = Lost, F = Found, M = Meetup Spot)</span>
+          <a
+            id="meetup-osm-link"
+            href="https://www.openstreetmap.org/"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="btn btn-secondary btn-small"
+          >
+            Open in OpenStreetMap &rarr;
+          </a>
+        </div>
+        <div id="meetup-presets-row" class="chips-row map-presets-row" aria-label="Suggested campus meetup spots"></div>
+        <div id="meetup-map-container" class="map-container"></div>
+      </div>
+
+      <form id="meetup-form" class="verify-form" novalidate>
+        <div class="form-row-2">
+          <div class="form-field">
+            <label for="meetup-location-name">Meetup Spot / Landmark <span class="required-mark" aria-hidden="true">*</span></label>
+            <input
+              id="meetup-location-name"
+              name="locationName"
+              type="text"
+              required
+              minlength="2"
+              maxlength="150"
+              placeholder="e.g., Campus Security & Lost/Found Desk"
+            />
+          </div>
+
+          <div class="form-field">
+            <label for="meetup-time">Preferred Handover Time (Optional)</label>
+            <input id="meetup-time" name="scheduledTime" type="datetime-local" />
+          </div>
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-field">
+            <label for="meetup-latitude">Meetup Latitude (Fallback)</label>
+            <input id="meetup-latitude" name="latitude" type="number" step="any" min="-90" max="90" />
+          </div>
+          <div class="form-field">
+            <label for="meetup-longitude">Meetup Longitude (Fallback)</label>
+            <input id="meetup-longitude" name="longitude" type="number" step="any" min="-180" max="180" />
+          </div>
+        </div>
+
+        <div class="form-field">
+          <label for="meetup-notes">Handover Notes (Optional)</label>
+          <input
+            id="meetup-notes"
+            name="notes"
+            type="text"
+            maxlength="300"
+            placeholder="e.g., Meet by the front security reception desk with student ID"
+          />
+        </div>
+
+        <div id="meetup-feedback" class="feedback-banner" role="status" aria-live="polite" hidden></div>
+
+        <div class="modal-actions">
+          <button id="cancel-meetup-btn" type="button" class="btn btn-secondary">Close</button>
+          <button id="save-meetup-btn" type="submit" class="btn btn-primary">Confirm Meetup Spot</button>
         </div>
       </form>
     </div>

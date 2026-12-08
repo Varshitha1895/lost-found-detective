@@ -1,14 +1,28 @@
+import {
+  CAMPUS_LANDMARKS,
+  DEFAULT_CAMPUS_CENTER,
+  buildOsmLink,
+  createInteractiveMapCanvas,
+  findNearestLandmark,
+  formatCoords,
+} from './mapPicker.js';
+
 const state = {
   allItems: [],
   items: [],
   matches: [],
   notifications: [],
   activeMatchId: null,
+  activeMeetupMatchId: null,
   lastFocusedTrigger: null,
   currentRoute: 'overview',
   selectedLostId: null,
   selectedFoundId: null,
   rematchingItemId: null,
+  reportMap: null,
+  meetupMap: null,
+  capturedPhotoFile: null,
+  cameraStream: null,
   itemFilterState: {
     lost: { search: '', category: 'All', status: 'all' },
     found: { search: '', category: 'All', status: 'all' },
@@ -17,6 +31,7 @@ const state = {
 
 const els = {
   aiStatusPill: document.getElementById('ai-status-pill'),
+  emailStatusPill: document.getElementById('email-status-pill'),
   resetDemoBtn: document.getElementById('reset-demo-btn'),
   statLost: document.getElementById('stat-lost'),
   statFound: document.getElementById('stat-found'),
@@ -49,11 +64,27 @@ const els = {
   typeLostRadio: document.getElementById('type-lost'),
   typeFoundRadio: document.getElementById('type-found'),
   itemTitleInput: document.getElementById('item-title'),
+  itemPhoneInput: document.getElementById('item-phone'),
+  itemLocationInput: document.getElementById('item-location'),
+  itemLatitudeInput: document.getElementById('item-latitude'),
+  itemLongitudeInput: document.getElementById('item-longitude'),
+  reportLandmarkChips: document.getElementById('report-landmark-chips'),
+  reportMapContainer: document.getElementById('report-map-container'),
+  reportMapStatus: document.getElementById('report-map-status'),
+  useGpsBtn: document.getElementById('use-gps-btn'),
+  clearPinBtn: document.getElementById('clear-pin-btn'),
   timestampInput: document.getElementById('item-timestamp'),
   imageInput: document.getElementById('item-image'),
+  openCameraBtn: document.getElementById('open-camera-btn'),
+  cameraPanel: document.getElementById('camera-panel'),
+  cameraVideo: document.getElementById('camera-video'),
+  snapPhotoBtn: document.getElementById('snap-photo-btn'),
+  stopCameraBtn: document.getElementById('stop-camera-btn'),
+  cameraStatus: document.getElementById('camera-status'),
   imagePreviewWrap: document.getElementById('image-preview-wrap'),
   imagePreview: document.getElementById('image-preview'),
   clearImageBtn: document.getElementById('clear-image-btn'),
+  verifyIdInput: document.getElementById('verify-id-input'),
   formFeedback: document.getElementById('form-feedback'),
   submitItemBtn: document.getElementById('submit-item-btn'),
   matchesList: document.getElementById('matches-list'),
@@ -67,9 +98,26 @@ const els = {
   verifyForm: document.getElementById('verify-form'),
   verifyQuestionsContainer: document.getElementById('verify-questions-container'),
   verifyResultBanner: document.getElementById('verify-result-banner'),
+  verifyHandoffPanel: document.getElementById('verify-handoff-panel'),
   submitVerifyBtn: document.getElementById('submit-verify-btn'),
   closeModalBtn: document.getElementById('close-modal-btn'),
   cancelVerifyBtn: document.getElementById('cancel-verify-btn'),
+  meetupModal: document.getElementById('meetup-modal'),
+  meetupModalSubtitle: document.getElementById('meetup-modal-subtitle'),
+  meetupContactsBox: document.getElementById('meetup-contacts-box'),
+  meetupOsmLink: document.getElementById('meetup-osm-link'),
+  meetupPresetsRow: document.getElementById('meetup-presets-row'),
+  meetupMapContainer: document.getElementById('meetup-map-container'),
+  meetupForm: document.getElementById('meetup-form'),
+  meetupLocationName: document.getElementById('meetup-location-name'),
+  meetupTime: document.getElementById('meetup-time'),
+  meetupLatitude: document.getElementById('meetup-latitude'),
+  meetupLongitude: document.getElementById('meetup-longitude'),
+  meetupNotes: document.getElementById('meetup-notes'),
+  meetupFeedback: document.getElementById('meetup-feedback'),
+  saveMeetupBtn: document.getElementById('save-meetup-btn'),
+  closeMeetupBtn: document.getElementById('close-meetup-btn'),
+  cancelMeetupBtn: document.getElementById('cancel-meetup-btn'),
 };
 
 function setDefaultTimestamp() {
@@ -218,6 +266,8 @@ function applyRouteView() {
     renderDedicatedView('lost');
   } else if (isFound) {
     renderDedicatedView('found');
+  } else if (state.reportMap) {
+    requestAnimationFrame(() => state.reportMap.render());
   }
 }
 
@@ -312,6 +362,15 @@ async function loadHealth() {
       els.aiStatusPill.textContent = 'AI Fallback Mode (No API Key)';
       els.aiStatusPill.className = 'status-pill fallback';
     }
+    if (els.emailStatusPill) {
+      if (health.emailConfigured) {
+        els.emailStatusPill.textContent = 'SMTP Email Active';
+        els.emailStatusPill.className = 'status-pill live';
+      } else {
+        els.emailStatusPill.textContent = 'Email Mock Mode (Console)';
+        els.emailStatusPill.className = 'status-pill fallback';
+      }
+    }
     updateStats(health.stats);
   } catch {
     els.aiStatusPill.textContent = 'Service Unavailable';
@@ -354,12 +413,19 @@ async function loadAllData() {
 
 function buildMetaGrid(item) {
   const dl = createEl('dl', 'pakka-meta-grid');
+  const contactSummary = item.maskedPhone
+    ? `${item.maskedContact} • ${item.maskedPhone}`
+    : item.maskedContact;
+  const coordsSummary = formatCoords(item.coordinates);
   const entries = [
     ['Category', item.category],
-    ['Location', item.location],
+    ['Location', coordsSummary ? `${item.location} (${coordsSummary})` : item.location],
     ['Date / Time', formatDateTime(item.timestamp)],
-    ['Contact', item.maskedContact],
+    ['Contact (Protected)', contactSummary],
   ];
+  if (item.maskedVerificationId) {
+    entries.push(['Verification ID', item.maskedVerificationId]);
+  }
 
   for (const [label, value] of entries) {
     const row = createEl('div', 'pakka-meta-row');
@@ -387,6 +453,15 @@ function buildProtectedNotice(item) {
     'div',
     'protected-notice',
     'Subtle Details Protected: Only the public summary is visible until ownership is verified.',
+  );
+}
+
+function buildImageWarningBanner(item) {
+  if (!item?.imageFlagged) return null;
+  return createEl(
+    'div',
+    'image-warning-banner',
+    `Image Warning: ${item.imageFlagReason || 'Uploaded image appears mismatched or suspicious. Match confidence is capped and verification is required.'}`,
   );
 }
 
@@ -428,6 +503,11 @@ function buildConfidenceBlock(match, rankIndex) {
   wrap.appendChild(left);
 
   wrap.appendChild(buildMatchStatusBadge(match));
+  if (match.hasFlaggedImage) {
+    wrap.appendChild(
+      createEl('span', 'badge badge-warn', 'Image Warning • Score Capped'),
+    );
+  }
   return wrap;
 }
 
@@ -518,6 +598,9 @@ function renderDedicatedView(itemType) {
     } else {
       top.appendChild(createEl('span', 'badge', 'No Matches'));
     }
+    if (item.imageFlagged) {
+      top.appendChild(createEl('span', 'badge badge-warn', 'Flagged Image'));
+    }
     cardBtn.appendChild(top);
 
     const bodyRow = createEl('div', 'selector-card-body');
@@ -575,6 +658,10 @@ function renderPakkaPakkanaStage(stageEl, selectedItem) {
 
   primaryCol.appendChild(createEl('h3', 'pakka-item-title', selectedItem.title));
   primaryCol.appendChild(buildItemMedia(selectedItem));
+  const primaryImgWarning = buildImageWarningBanner(selectedItem);
+  if (primaryImgWarning) {
+    primaryCol.appendChild(primaryImgWarning);
+  }
   primaryCol.appendChild(buildMetaGrid(selectedItem));
 
   const primaryChips = buildAttributeChips(selectedItem);
@@ -691,6 +778,11 @@ function renderPakkaPakkanaStage(stageEl, selectedItem) {
         contentSplit.appendChild(buildMetaGrid(counterpart));
         card.appendChild(contentSplit);
 
+        const cpImgWarning = buildImageWarningBanner(counterpart);
+        if (cpImgWarning) {
+          card.appendChild(cpImgWarning);
+        }
+
         const cpProtected = buildProtectedNotice(counterpart);
         if (cpProtected) {
           card.appendChild(cpProtected);
@@ -721,12 +813,19 @@ function renderPakkaPakkanaStage(stageEl, selectedItem) {
         card.appendChild(chipsRow);
       }
 
+      if (match.status === 'verified') {
+        card.appendChild(buildVerifiedCoordinationBox(match));
+      }
+
       const footer = createEl('div', 'match-footer');
       if (match.status === 'verified') {
-        const handoff = match.verificationResult?.handoffContact
-          ? `Recovered (${match.verificationResult.recoveryCode}) • Pickup: ${match.verificationResult.handoffContact} (${match.verificationResult.pickupLocation})`
-          : 'Ownership verified and recovery notification sent.';
-        footer.appendChild(createEl('span', 'pair-meta', handoff));
+        footer.appendChild(
+          createEl(
+            'span',
+            'pair-meta',
+            `Verified • Recovery Code ${match.verificationResult?.recoveryCode || 'Approved'}`,
+          ),
+        );
       } else {
         footer.appendChild(
           createEl(
@@ -810,6 +909,11 @@ function renderMatches() {
     top.appendChild(confWrap);
 
     top.appendChild(buildMatchStatusBadge(match));
+    if (match.hasFlaggedImage) {
+      top.appendChild(
+        createEl('span', 'badge badge-warn', 'Image Warning • Score Capped'),
+      );
+    }
     card.appendChild(top);
 
     const pairGrid = createEl('div', 'match-pair-grid');
@@ -825,12 +929,19 @@ function renderMatches() {
     }
     card.appendChild(chipsRow);
 
+    if (match.status === 'verified') {
+      card.appendChild(buildVerifiedCoordinationBox(match));
+    }
+
     const footer = createEl('div', 'match-footer');
     if (match.status === 'verified') {
-      const handoff = match.verificationResult?.handoffContact
-        ? `Pickup contact: ${match.verificationResult.handoffContact} (${match.verificationResult.pickupLocation})`
-        : 'Ownership confirmed and recovery notification dispatched.';
-      footer.appendChild(createEl('span', 'pair-meta', handoff));
+      footer.appendChild(
+        createEl(
+          'span',
+          'pair-meta',
+          `Verified • Recovery Code ${match.verificationResult?.recoveryCode || 'Approved'}`,
+        ),
+      );
     } else {
       footer.appendChild(
         createEl(
@@ -865,6 +976,76 @@ function renderMatches() {
     card.appendChild(footer);
     els.matchesList.appendChild(card);
   }
+}
+
+function buildVerifiedCoordinationBox(match) {
+  const box = createEl('div', 'verified-coordination-box');
+  const vr = match.verificationResult || {};
+
+  const contactsRow = createEl('div', 'handoff-contacts-grid');
+
+  const finderCard = createEl('div', 'handoff-contact-card');
+  finderCard.appendChild(createEl('span', 'pakka-section-label', 'Finder Contact (Unlocked)'));
+  finderCard.appendChild(createEl('strong', '', vr.handoffContact || 'Verified Finder'));
+  if (vr.handoffPhone) {
+    finderCard.appendChild(createEl('span', 'pair-meta', `Phone: ${vr.handoffPhone}`));
+  }
+  contactsRow.appendChild(finderCard);
+
+  const ownerCard = createEl('div', 'handoff-contact-card');
+  ownerCard.appendChild(createEl('span', 'pakka-section-label', 'Owner Contact (Unlocked)'));
+  ownerCard.appendChild(createEl('strong', '', vr.ownerContact || 'Verified Owner'));
+  if (vr.ownerPhone) {
+    ownerCard.appendChild(createEl('span', 'pair-meta', `Phone: ${vr.ownerPhone}`));
+  }
+  contactsRow.appendChild(ownerCard);
+  box.appendChild(contactsRow);
+
+  const meetup = match.meetupSpot;
+  const meetupInfo = createEl('div', 'meetup-summary-row');
+  if (meetup) {
+    const coordStr = formatCoords(meetup.coordinates);
+    const timeStr = meetup.scheduledTime ? ` • ${formatDateTime(meetup.scheduledTime)}` : '';
+    const notesStr = meetup.notes ? ` — "${meetup.notes}"` : '';
+    meetupInfo.appendChild(
+      createEl(
+        'p',
+        'meetup-summary-text',
+        `Meetup Spot: ${meetup.locationName}${coordStr ? ` (${coordStr})` : ''}${timeStr}${notesStr}`,
+      ),
+    );
+  } else {
+    meetupInfo.appendChild(
+      createEl(
+        'p',
+        'meetup-summary-text',
+        'Both location pins are unlocked. Choose a convenient campus meetup spot on the map for handover.',
+      ),
+    );
+  }
+
+  const actions = createEl('div', 'footer-actions-inline');
+  const meetupBtn = createEl(
+    'button',
+    'btn btn-primary btn-small',
+    meetup ? 'View Pins / Update Meetup Spot' : 'Pick Meetup Spot on Map',
+  );
+  meetupBtn.type = 'button';
+  meetupBtn.addEventListener('click', (evt) => openMeetupModal(match, evt.currentTarget));
+  actions.appendChild(meetupBtn);
+
+  const linkCoords = meetup?.coordinates || vr.foundCoordinates || vr.lostCoordinates;
+  if (linkCoords) {
+    const osmAnchor = createEl('a', 'btn btn-secondary btn-small', 'Open in OpenStreetMap');
+    osmAnchor.href = buildOsmLink(linkCoords);
+    osmAnchor.target = '_blank';
+    osmAnchor.rel = 'noopener noreferrer';
+    actions.appendChild(osmAnchor);
+  }
+  meetupInfo.appendChild(actions);
+  box.appendChild(meetupInfo);
+
+  return box;
 }
 
 function buildPairBox(label, item, badgeClass) {
@@ -923,6 +1104,12 @@ function renderItems() {
       card.appendChild(img);
     }
 
+    const itemImgWarning = buildImageWarningBanner(item);
+    if (itemImgWarning) {
+      card.appendChild(createEl('span', 'badge badge-warn', 'Suspicious / Mismatched Image'));
+      card.appendChild(itemImgWarning);
+    }
+
     card.appendChild(createEl('h3', '', item.title));
     card.appendChild(createEl('p', 'item-desc', item.description));
 
@@ -944,9 +1131,16 @@ function renderItems() {
         `${item.location} • ${formatDateTime(item.timestamp)}`,
       ),
     );
-    card.appendChild(
-      createEl('p', 'item-meta', `Contact: ${item.maskedContact}`),
-    );
+    const coordsText = formatCoords(item.coordinates);
+    if (coordsText) {
+      card.appendChild(
+        createEl('p', 'item-meta', `Map Pin: ${coordsText}`),
+      );
+    }
+    const contactText = item.maskedPhone
+      ? `Contact: ${item.maskedContact} • ${item.maskedPhone}`
+      : `Contact: ${item.maskedContact}`;
+    card.appendChild(createEl('p', 'item-meta', contactText));
 
     const itemMatches = getMatchesForItem(item.id);
     const compareBtn = createEl(
@@ -981,15 +1175,162 @@ function renderNotifications() {
     );
     li.appendChild(createEl('p', 'notification-title', note.title));
     li.appendChild(createEl('p', 'notification-msg', note.message));
+    const emailTag = note.emailStatus
+      ? ` • Email: ${note.emailStatus} (${note.emailMode || 'mock-console'})`
+      : '';
     li.appendChild(
       createEl(
         'p',
         'item-meta',
-        `Recipient: ${note.recipientEmail} • ${formatDateTime(note.createdAt)}`,
+        `Recipient: ${note.recipientEmail} • ${formatDateTime(note.createdAt)}${emailTag}`,
       ),
     );
     els.notificationsList.appendChild(li);
   }
+}
+
+function setReportCoordinates(coords, { suggestLandmark = false } = {}) {
+  if (!coords || !Number.isFinite(coords.latitude) || !Number.isFinite(coords.longitude)) {
+    els.itemLatitudeInput.value = '';
+    els.itemLongitudeInput.value = '';
+    state.reportMap?.setPins([]);
+    els.reportMapStatus.textContent =
+      'Click anywhere on the map or pick a campus landmark preset to drop a pin.';
+    return;
+  }
+
+  const lat = Math.round(coords.latitude * 1000000) / 1000000;
+  const lon = Math.round(coords.longitude * 1000000) / 1000000;
+  els.itemLatitudeInput.value = String(lat);
+  els.itemLongitudeInput.value = String(lon);
+
+  const nearest = findNearestLandmark(lat, lon);
+  if (suggestLandmark && nearest && !els.itemLocationInput.value.trim()) {
+    els.itemLocationInput.value = nearest.name;
+  }
+
+  state.reportMap?.setCenter({ latitude: lat, longitude: lon });
+  state.reportMap?.setPins([
+    {
+      latitude: lat,
+      longitude: lon,
+      code: 'P',
+      label: els.itemLocationInput.value.trim() || nearest?.short || 'Pinned Spot',
+      variant: 'meetup',
+    },
+  ]);
+
+  els.reportMapStatus.textContent = `Pinned location: ${lat.toFixed(5)}, ${lon.toFixed(5)}${nearest ? ` (near ${nearest.name})` : ''}`;
+}
+
+function initReportMap() {
+  if (!els.reportMapContainer) return;
+
+  els.reportLandmarkChips.replaceChildren();
+  for (const lm of CAMPUS_LANDMARKS) {
+    const chip = createEl('button', 'chip chip-btn', lm.short);
+    chip.type = 'button';
+    chip.addEventListener('click', () => {
+      els.itemLocationInput.value = lm.name;
+      setReportCoordinates({ latitude: lm.latitude, longitude: lm.longitude });
+    });
+    els.reportLandmarkChips.appendChild(chip);
+  }
+
+  state.reportMap = createInteractiveMapCanvas(els.reportMapContainer, {
+    center: DEFAULT_CAMPUS_CENTER,
+    defaultCenter: DEFAULT_CAMPUS_CENTER,
+    zoom: 16,
+    onMapClick: (coords) => {
+      setReportCoordinates(coords, { suggestLandmark: true });
+    },
+  });
+
+  const syncFromInputs = () => {
+    const lat = Number.parseFloat(els.itemLatitudeInput.value);
+    const lon = Number.parseFloat(els.itemLongitudeInput.value);
+    if (
+      Number.isFinite(lat) &&
+      Number.isFinite(lon) &&
+      lat >= -90 &&
+      lat <= 90 &&
+      lon >= -180 &&
+      lon <= 180
+    ) {
+      setReportCoordinates({ latitude: lat, longitude: lon });
+    }
+  };
+
+  els.itemLatitudeInput.addEventListener('change', syncFromInputs);
+  els.itemLongitudeInput.addEventListener('change', syncFromInputs);
+
+  els.clearPinBtn.addEventListener('click', () => {
+    setReportCoordinates(null);
+  });
+
+  els.useGpsBtn.addEventListener('click', () => {
+    if (!navigator.geolocation) {
+      els.reportMapStatus.textContent =
+        'Browser geolocation is unavailable. Click the map or enter coordinates manually.';
+      return;
+    }
+    els.useGpsBtn.disabled = true;
+    els.useGpsBtn.textContent = 'Locating...';
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setReportCoordinates(
+          {
+            latitude: pos.coords.latitude,
+            longitude: pos.coords.longitude,
+          },
+          { suggestLandmark: true },
+        );
+        els.useGpsBtn.disabled = false;
+        els.useGpsBtn.textContent = 'Use My GPS';
+      },
+      () => {
+        els.reportMapStatus.textContent =
+          'Could not access GPS permission. Click the map or pick a campus landmark preset.';
+        els.useGpsBtn.disabled = false;
+        els.useGpsBtn.textContent = 'Use My GPS';
+      },
+      { enableHighAccuracy: true, timeout: 6000 },
+    );
+  });
+}
+
+function renderHandoffContacts(container, vr) {
+  container.replaceChildren();
+  const finderCard = createEl('div', 'handoff-contact-card');
+  finderCard.appendChild(createEl('span', 'pakka-section-label', 'Finder Contact (Unlocked)'));
+  finderCard.appendChild(createEl('strong', '', vr.handoffContact || 'Verified Finder'));
+  if (vr.handoffPhone) {
+    finderCard.appendChild(createEl('span', 'pair-meta', `Phone: ${vr.handoffPhone}`));
+  }
+  if (vr.pickupLocation) {
+    finderCard.appendChild(createEl('span', 'pair-meta', `Exact Found Spot: ${vr.pickupLocation}`));
+  }
+  if (vr.finderMaskedId) {
+    finderCard.appendChild(createEl('span', 'pair-meta', `ID: ${vr.finderMaskedId}`));
+  }
+  container.appendChild(finderCard);
+
+  const ownerCard = createEl('div', 'handoff-contact-card');
+  ownerCard.appendChild(createEl('span', 'pakka-section-label', 'Owner Contact (Unlocked)'));
+  ownerCard.appendChild(createEl('strong', '', vr.ownerContact || 'Verified Owner'));
+  if (vr.ownerPhone) {
+    ownerCard.appendChild(createEl('span', 'pair-meta', `Phone: ${vr.ownerPhone}`));
+  }
+  if (vr.ownerLocation) {
+    ownerCard.appendChild(createEl('span', 'pair-meta', `Exact Lost Spot: ${vr.ownerLocation}`));
+  }
+  if (vr.claimantMaskedId) {
+    ownerCard.appendChild(createEl('span', 'pair-meta', `Verified ID: ${vr.claimantMaskedId}`));
+  }
+  if (vr.recoveryCode) {
+    ownerCard.appendChild(createEl('span', 'pair-meta', `Recovery Code: ${vr.recoveryCode}`));
+  }
+  container.appendChild(ownerCard);
 }
 
 function openVerifyModal(match, triggerEl) {
@@ -997,7 +1338,10 @@ function openVerifyModal(match, triggerEl) {
   state.lastFocusedTrigger = triggerEl || null;
 
   els.verifyModalSubtitle.textContent = `${match.confidenceScore}% AI Match — Answer 3 verification questions to prove ownership.`;
-  els.verifyContext.textContent = `Claiming Found Item: "${match.foundItem?.title || 'Found Item'}" (matched against Lost report "${match.lostItem?.title || 'Lost Item'}"). Tip for demo testing: check the matching Lost item description to answer as the owner.`;
+  const imageCaution = match.hasFlaggedImage
+    ? ' ⚠️ Caution: One report has a flagged/mismatched image, so verification is strictly required before unlocking contact details.'
+    : '';
+  els.verifyContext.textContent = `Claiming Found Item: "${match.foundItem?.title || 'Found Item'}" (matched against Lost report "${match.lostItem?.title || 'Lost Item'}"). Tip for demo testing: check the matching Lost item description to answer as the owner.${imageCaution}`;
 
   els.verifyQuestionsContainer.replaceChildren();
   (match.verificationQuestions || []).forEach((question, index) => {
@@ -1020,6 +1364,9 @@ function openVerifyModal(match, triggerEl) {
   });
 
   hideBanner(els.verifyResultBanner);
+  if (els.verifyIdInput) els.verifyIdInput.value = '';
+  els.verifyHandoffPanel.hidden = true;
+  els.verifyHandoffPanel.replaceChildren();
   els.submitVerifyBtn.disabled = false;
   els.submitVerifyBtn.textContent = 'Submit Answers to AI Judge';
   els.verifyModal.hidden = false;
@@ -1031,6 +1378,162 @@ function openVerifyModal(match, triggerEl) {
 function closeVerifyModal() {
   els.verifyModal.hidden = true;
   state.activeMatchId = null;
+  if (state.lastFocusedTrigger && typeof state.lastFocusedTrigger.focus === 'function') {
+    state.lastFocusedTrigger.focus();
+  }
+}
+
+function getMeetupPinsForMatch(match, meetupCoords) {
+  const pins = [];
+  const lostCoords = match.lostItem?.coordinates || match.verificationResult?.lostCoordinates;
+  const foundCoords = match.foundItem?.coordinates || match.verificationResult?.foundCoordinates;
+
+  if (lostCoords) {
+    pins.push({
+      latitude: lostCoords.latitude,
+      longitude: lostCoords.longitude,
+      code: 'L',
+      label: `Lost: ${match.lostItem?.location || 'Lost Spot'}`,
+      variant: 'lost',
+    });
+  }
+  if (foundCoords) {
+    pins.push({
+      latitude: foundCoords.latitude,
+      longitude: foundCoords.longitude,
+      code: 'F',
+      label: `Found: ${match.foundItem?.location || 'Found Spot'}`,
+      variant: 'found',
+    });
+  }
+  if (meetupCoords && Number.isFinite(meetupCoords.latitude) && Number.isFinite(meetupCoords.longitude)) {
+    pins.push({
+      latitude: meetupCoords.latitude,
+      longitude: meetupCoords.longitude,
+      code: 'M',
+      label: els.meetupLocationName.value.trim() || 'Meetup Spot',
+      variant: 'meetup',
+    });
+  }
+  return pins;
+}
+
+function updateMeetupPinOnMap(match, coords) {
+  const validCoords =
+    coords && Number.isFinite(coords.latitude) && Number.isFinite(coords.longitude)
+      ? {
+          latitude: Math.round(coords.latitude * 1000000) / 1000000,
+          longitude: Math.round(coords.longitude * 1000000) / 1000000,
+        }
+      : null;
+
+  if (validCoords) {
+    els.meetupLatitude.value = String(validCoords.latitude);
+    els.meetupLongitude.value = String(validCoords.longitude);
+    els.meetupOsmLink.href = buildOsmLink(validCoords);
+  } else {
+    els.meetupOsmLink.href = buildOsmLink(
+      match.foundItem?.coordinates || match.lostItem?.coordinates || DEFAULT_CAMPUS_CENTER,
+    );
+  }
+
+  const pins = getMeetupPinsForMatch(match, validCoords);
+  state.meetupMap?.setPins(pins, { recenter: false });
+}
+
+function openMeetupModal(match, triggerEl) {
+  state.activeMeetupMatchId = match.id;
+  state.lastFocusedTrigger = triggerEl || null;
+  hideBanner(els.meetupFeedback);
+
+  const vr = match.verificationResult || {};
+  els.meetupModalSubtitle.textContent = `${match.foundItem?.title || 'Verified Item'} • Recovery Code ${vr.recoveryCode || 'Verified'}`;
+  renderHandoffContacts(els.meetupContactsBox, vr);
+
+  const lostCoords = match.lostItem?.coordinates || vr.lostCoordinates || null;
+  const foundCoords = match.foundItem?.coordinates || vr.foundCoordinates || null;
+  const existingMeetup = match.meetupSpot || null;
+
+  const initialCoords =
+    existingMeetup?.coordinates ||
+    (lostCoords && foundCoords
+      ? {
+          latitude: (lostCoords.latitude + foundCoords.latitude) / 2,
+          longitude: (lostCoords.longitude + foundCoords.longitude) / 2,
+        }
+      : foundCoords || lostCoords || CAMPUS_LANDMARKS[5]);
+
+  els.meetupLocationName.value =
+    existingMeetup?.locationName ||
+    match.foundItem?.location ||
+    CAMPUS_LANDMARKS[5].name;
+  els.meetupNotes.value = existingMeetup?.notes || '';
+
+  if (existingMeetup?.scheduledTime) {
+    const dt = new Date(existingMeetup.scheduledTime);
+    if (!Number.isNaN(dt.getTime())) {
+      const offsetMs = dt.getTimezoneOffset() * 60000;
+      els.meetupTime.value = new Date(dt.getTime() - offsetMs).toISOString().slice(0, 16);
+    }
+  } else {
+    els.meetupTime.value = '';
+  }
+
+  els.meetupPresetsRow.replaceChildren();
+  if (lostCoords && foundCoords) {
+    const midBtn = createEl('button', 'chip chip-btn', 'Midpoint Between Pins');
+    midBtn.type = 'button';
+    midBtn.addEventListener('click', () => {
+      const mid = {
+        latitude: (lostCoords.latitude + foundCoords.latitude) / 2,
+        longitude: (lostCoords.longitude + foundCoords.longitude) / 2,
+      };
+      const nearest = findNearestLandmark(mid.latitude, mid.longitude);
+      els.meetupLocationName.value = nearest
+        ? `Near ${nearest.name} (Midpoint)`
+        : 'Campus Midpoint Meetup';
+      updateMeetupPinOnMap(match, mid);
+    });
+    els.meetupPresetsRow.appendChild(midBtn);
+  }
+
+  for (const lm of CAMPUS_LANDMARKS) {
+    const btn = createEl('button', 'chip chip-btn', lm.short);
+    btn.type = 'button';
+    btn.addEventListener('click', () => {
+      els.meetupLocationName.value = lm.name;
+      updateMeetupPinOnMap(match, { latitude: lm.latitude, longitude: lm.longitude });
+    });
+    els.meetupPresetsRow.appendChild(btn);
+  }
+
+  els.meetupModal.hidden = false;
+
+  const initialPins = getMeetupPinsForMatch(match, initialCoords);
+  state.meetupMap = createInteractiveMapCanvas(els.meetupMapContainer, {
+    center: initialCoords,
+    defaultCenter: initialCoords,
+    zoom: 16,
+    pins: initialPins,
+    connectLine: true,
+    ariaLabel: 'Verified match pins and meetup spot map',
+    onMapClick: (coords) => {
+      const nearest = findNearestLandmark(coords.latitude, coords.longitude);
+      if (nearest) {
+        els.meetupLocationName.value = `Near ${nearest.name}`;
+      }
+      updateMeetupPinOnMap(match, coords);
+    },
+  });
+
+  updateMeetupPinOnMap(match, initialCoords);
+  requestAnimationFrame(() => state.meetupMap?.render());
+  els.meetupLocationName.focus();
+}
+
+function closeMeetupModal() {
+  els.meetupModal.hidden = true;
+  state.activeMeetupMatchId = null;
   if (state.lastFocusedTrigger && typeof state.lastFocusedTrigger.focus === 'function') {
     state.lastFocusedTrigger.focus();
   }
@@ -1091,12 +1594,31 @@ function bindDedicatedFilters(itemType, searchEl, categoryEl, statusEl) {
 bindDedicatedFilters('lost', els.lostSearch, els.lostFilterCategory, els.lostFilterStatus);
 bindDedicatedFilters('found', els.foundSearch, els.foundFilterCategory, els.foundFilterStatus);
 
+function stopCameraStream() {
+  if (state.cameraStream) {
+    for (const track of state.cameraStream.getTracks()) {
+      track.stop();
+    }
+    state.cameraStream = null;
+  }
+  if (els.cameraVideo) {
+    els.cameraVideo.srcObject = null;
+  }
+  if (els.cameraPanel) {
+    els.cameraPanel.hidden = true;
+  }
+}
+
 els.imageInput.addEventListener('change', () => {
   const file = els.imageInput.files?.[0];
   if (!file) {
-    els.imagePreviewWrap.hidden = true;
+    if (!state.capturedPhotoFile) {
+      els.imagePreviewWrap.hidden = true;
+    }
     return;
   }
+  state.capturedPhotoFile = null;
+  stopCameraStream();
   const reader = new FileReader();
   reader.onload = () => {
     els.imagePreview.src = String(reader.result);
@@ -1105,17 +1627,91 @@ els.imageInput.addEventListener('change', () => {
   reader.readAsDataURL(file);
 });
 
+els.openCameraBtn?.addEventListener('click', async () => {
+  if (!navigator.mediaDevices?.getUserMedia) {
+    els.cameraPanel.hidden = false;
+    els.cameraStatus.textContent =
+      'Live camera is unavailable in this browser/context. Please upload a JPEG or PNG photo instead.';
+    return;
+  }
+
+  els.cameraPanel.hidden = false;
+  els.cameraStatus.textContent = 'Starting camera...';
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: 'environment' },
+      audio: false,
+    });
+    state.cameraStream = stream;
+    els.cameraVideo.srcObject = stream;
+    els.cameraStatus.textContent = 'Camera ready. Center the item and click "Snap Photo".';
+  } catch {
+    els.cameraStatus.textContent =
+      'Camera permission denied or no camera detected. You can safely upload a JPEG/PNG file instead.';
+  }
+});
+
+els.snapPhotoBtn?.addEventListener('click', () => {
+  if (!state.cameraStream || !els.cameraVideo.videoWidth) {
+    els.cameraStatus.textContent = 'Camera feed not ready yet. Please wait or upload an image file.';
+    return;
+  }
+
+  const canvas = document.createElement('canvas');
+  canvas.width = els.cameraVideo.videoWidth;
+  canvas.height = els.cameraVideo.videoHeight;
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(els.cameraVideo, 0, 0, canvas.width, canvas.height);
+
+  canvas.toBlob(
+    (blob) => {
+      if (!blob) {
+        els.cameraStatus.textContent = 'Could not capture photo. Please try again or upload a file.';
+        return;
+      }
+      state.capturedPhotoFile = new File([blob], 'camera_capture_item.jpg', {
+        type: 'image/jpeg',
+      });
+      els.imageInput.value = '';
+      els.imagePreview.src = canvas.toDataURL('image/jpeg', 0.88);
+      els.imagePreviewWrap.hidden = false;
+      stopCameraStream();
+    },
+    'image/jpeg',
+    0.88,
+  );
+});
+
+els.stopCameraBtn?.addEventListener('click', stopCameraStream);
+
 els.clearImageBtn.addEventListener('click', () => {
   els.imageInput.value = '';
+  state.capturedPhotoFile = null;
   els.imagePreview.src = '';
   els.imagePreviewWrap.hidden = true;
+  stopCameraStream();
 });
 
 els.reportForm.addEventListener('submit', async (event) => {
   event.preventDefault();
   hideBanner(els.formFeedback);
 
+  const phoneValue = els.itemPhoneInput.value.trim();
+  const phoneDigits = phoneValue.replace(/\D/g, '');
+  if (!phoneValue || !/^\+?[0-9\s\-()]+$/.test(phoneValue) || phoneDigits.length < 7 || phoneDigits.length > 15) {
+    showBanner(
+      els.formFeedback,
+      'Please enter a valid phone number (7 to 15 digits). It stays masked until verification.',
+      'error',
+    );
+    els.itemPhoneInput.focus();
+    return;
+  }
+
   const formData = new FormData(els.reportForm);
+  if (!els.imageInput.files?.[0] && state.capturedPhotoFile) {
+    formData.set('image', state.capturedPhotoFile);
+  }
   const rawTimestamp = formData.get('timestamp');
   if (typeof rawTimestamp === 'string' && rawTimestamp) {
     const iso = new Date(rawTimestamp).toISOString();
@@ -1140,10 +1736,16 @@ els.reportForm.addEventListener('submit', async (event) => {
     }
 
     els.formFeedback.replaceChildren();
-    els.formFeedback.className = 'feedback-banner success';
+    els.formFeedback.className = newItem?.imageFlagged
+      ? 'feedback-banner info'
+      : 'feedback-banner success';
+    const emailCount = result.emailAlerts?.length || 1;
+    const warningSuffix = newItem?.imageFlagged
+      ? ` ⚠️ Image Flagged: ${newItem.imageFlagReason} (match confidence capped).`
+      : '';
     els.formFeedback.appendChild(
       document.createTextNode(
-        `${result.message} (${result.analysisMode}) — ${matchCount} potential match${matchCount === 1 ? '' : 'es'} detected. `,
+        `${result.message} (${result.analysisMode}) — ${matchCount} potential match${matchCount === 1 ? '' : 'es'} detected. Email alerts (${result.emailMode || 'mock-console'}): ${emailCount} ${result.emailStatus || 'sent'}.${warningSuffix} `,
       ),
     );
     if (newItem?.id && (newItem.type === 'lost' || newItem.type === 'found')) {
@@ -1161,6 +1763,9 @@ els.reportForm.addEventListener('submit', async (event) => {
 
     els.reportForm.reset();
     setDefaultTimestamp();
+    setReportCoordinates(null);
+    state.capturedPhotoFile = null;
+    stopCameraStream();
     els.imagePreview.src = '';
     els.imagePreviewWrap.hidden = true;
 
@@ -1192,21 +1797,45 @@ els.verifyForm.addEventListener('submit', async (event) => {
   els.submitVerifyBtn.textContent = 'Evaluating Answers...';
 
   try {
+    const verificationId = els.verifyIdInput?.value.trim() || '';
+    const verifyPayload = verificationId
+      ? { answers, verificationId }
+      : { answers };
     const response = await fetchJson(
       `/api/matches/${encodeURIComponent(state.activeMatchId)}/verify`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ answers }),
+        body: JSON.stringify(verifyPayload),
       },
     );
 
     if (response.approved) {
       showBanner(
         els.verifyResultBanner,
-        `APPROVED (${response.evaluation.score}%): ${response.evaluation.reasoning} Recovery Code: ${response.evaluation.recoveryCode}. Simulated notification sent!`,
+        `APPROVED (${response.evaluation.score}%): ${response.evaluation.reasoning} Recovery Code: ${response.evaluation.recoveryCode}. Email alerts (${response.emailMode || 'mock-console'}): ${response.emailStatus || 'dispatched'}.`,
         'success',
       );
+      els.verifyHandoffPanel.replaceChildren();
+      const grid = createEl('div', 'handoff-contacts-grid');
+      renderHandoffContacts(grid, response.evaluation);
+      els.verifyHandoffPanel.appendChild(grid);
+
+      const meetupCta = createEl(
+        'button',
+        'btn btn-primary btn-small',
+        'View Pins & Choose Meetup Spot on Map →',
+      );
+      meetupCta.type = 'button';
+      meetupCta.addEventListener('click', () => {
+        const verifiedMatch = response.match;
+        closeVerifyModal();
+        if (verifiedMatch) {
+          openMeetupModal(verifiedMatch, null);
+        }
+      });
+      els.verifyHandoffPanel.appendChild(meetupCta);
+      els.verifyHandoffPanel.hidden = false;
     } else {
       showBanner(
         els.verifyResultBanner,
@@ -1224,6 +1853,77 @@ els.verifyForm.addEventListener('submit', async (event) => {
   }
 });
 
+els.meetupForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (!state.activeMeetupMatchId) return;
+
+  hideBanner(els.meetupFeedback);
+  const locationName = els.meetupLocationName.value.trim();
+  if (locationName.length < 2) {
+    showBanner(els.meetupFeedback, 'Please enter a meetup spot or landmark name.', 'error');
+    els.meetupLocationName.focus();
+    return;
+  }
+
+  const latVal = els.meetupLatitude.value.trim();
+  const lonVal = els.meetupLongitude.value.trim();
+  const rawTime = els.meetupTime.value;
+  const scheduledTime = rawTime ? new Date(rawTime).toISOString() : '';
+
+  els.saveMeetupBtn.disabled = true;
+  els.saveMeetupBtn.textContent = 'Saving Meetup Spot...';
+
+  try {
+    const res = await fetchJson(
+      `/api/matches/${encodeURIComponent(state.activeMeetupMatchId)}/meetup`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          locationName,
+          latitude: latVal || undefined,
+          longitude: lonVal || undefined,
+          scheduledTime: scheduledTime || undefined,
+          notes: els.meetupNotes.value.trim(),
+        }),
+      },
+    );
+
+    showBanner(
+      els.meetupFeedback,
+      `Meetup spot confirmed at "${res.meetupSpot.locationName}". Both parties notified!`,
+      'success',
+    );
+    await loadAllData();
+  } catch (err) {
+    showBanner(els.meetupFeedback, err.message, 'error');
+  } finally {
+    els.saveMeetupBtn.disabled = false;
+    els.saveMeetupBtn.textContent = 'Confirm Meetup Spot';
+  }
+});
+
+const syncMeetupCoordsFromInputs = () => {
+  if (!state.activeMeetupMatchId) return;
+  const match = state.matches.find((m) => m.id === state.activeMeetupMatchId);
+  if (!match) return;
+  const lat = Number.parseFloat(els.meetupLatitude.value);
+  const lon = Number.parseFloat(els.meetupLongitude.value);
+  if (
+    Number.isFinite(lat) &&
+    Number.isFinite(lon) &&
+    lat >= -90 &&
+    lat <= 90 &&
+    lon >= -180 &&
+    lon <= 180
+  ) {
+    updateMeetupPinOnMap(match, { latitude: lat, longitude: lon });
+  }
+};
+
+els.meetupLatitude.addEventListener('change', syncMeetupCoordsFromInputs);
+els.meetupLongitude.addEventListener('change', syncMeetupCoordsFromInputs);
+
 els.closeModalBtn.addEventListener('click', closeVerifyModal);
 els.cancelVerifyBtn.addEventListener('click', closeVerifyModal);
 els.verifyModal.addEventListener('click', (event) => {
@@ -1231,9 +1931,22 @@ els.verifyModal.addEventListener('click', (event) => {
     closeVerifyModal();
   }
 });
+
+els.closeMeetupBtn.addEventListener('click', closeMeetupModal);
+els.cancelMeetupBtn.addEventListener('click', closeMeetupModal);
+els.meetupModal.addEventListener('click', (event) => {
+  if (event.target === els.meetupModal) {
+    closeMeetupModal();
+  }
+});
+
 document.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape' && !els.verifyModal.hidden) {
-    closeVerifyModal();
+  if (event.key === 'Escape') {
+    if (!els.meetupModal.hidden) {
+      closeMeetupModal();
+    } else if (!els.verifyModal.hidden) {
+      closeVerifyModal();
+    }
   }
 });
 
@@ -1269,6 +1982,7 @@ if (initialLocation.route === 'lost' && initialLocation.itemId) {
 }
 
 setDefaultTimestamp();
+initReportMap();
 applyRouteView();
 loadHealth();
 loadAllData();

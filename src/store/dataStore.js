@@ -1,5 +1,10 @@
 import crypto from 'node:crypto';
-import { maskEmail } from '../utils/validation.js';
+import {
+  maskCoordinates,
+  maskEmail,
+  maskLocation,
+  maskPhone,
+} from '../utils/validation.js';
 import { createSeedData } from './seedData.js';
 
 /**
@@ -94,6 +99,7 @@ export class DataStore {
         matchingAttributes: matchData.matchingAttributes,
         verificationQuestions: matchData.verificationQuestions,
         expectedClues: matchData.expectedClues,
+        imageWarning: Boolean(matchData.imageWarning),
         status: matchData.status || existing.status,
       });
       return existing;
@@ -105,6 +111,7 @@ export class DataStore {
       id,
       status: matchData.status || 'pending_verification',
       verificationResult: matchData.verificationResult || null,
+      meetupSpot: matchData.meetupSpot || null,
       createdAt: matchData.createdAt || new Date().toISOString(),
     };
     this.matches.set(id, record);
@@ -151,8 +158,9 @@ export class DataStore {
    * are replaced by `publicSummary` so claimants cannot read verification answers.
    */
   toPublicItem(item) {
-    const isConfidentialFound =
-      item.type === 'found' && item.status !== 'recovered';
+    const isRecovered = item.status === 'recovered';
+    const isConfidentialFound = item.type === 'found' && !isRecovered;
+    const isLocationProtected = !isRecovered;
 
     return {
       id: item.id,
@@ -161,10 +169,22 @@ export class DataStore {
       category: item.category,
       description: isConfidentialFound ? item.publicSummary : item.description,
       isDescriptionProtected: isConfidentialFound,
-      location: item.location,
+      location: isLocationProtected ? maskLocation(item.location) : item.location,
+      isLocationProtected,
+      coordinates: item.coordinates
+        ? isLocationProtected
+          ? maskCoordinates(item.coordinates)
+          : item.coordinates
+        : null,
       timestamp: item.timestamp,
       maskedContact: maskEmail(item.contactEmail),
+      maskedPhone: item.contactPhone ? maskPhone(item.contactPhone) : null,
+      maskedVerificationId: item.maskedVerificationId || null,
       imageDataUrl: item.imageDataUrl,
+      imageAlignmentStatus:
+        item.imageAlignmentStatus || (item.imageDataUrl ? 'aligned' : 'none'),
+      imageFlagged: Boolean(item.imageFlagged),
+      imageFlagReason: item.imageFlagReason || null,
       attributes: item.attributes,
       status: item.status,
       createdAt: item.createdAt,
@@ -179,6 +199,14 @@ export class DataStore {
     const lostItem = this.getItemById(match.lostItemId);
     const foundItem = this.getItemById(match.foundItemId);
 
+    const imageFlagReasons = [];
+    if (lostItem?.imageFlagged && lostItem.imageFlagReason) {
+      imageFlagReasons.push({ side: 'lost', reason: lostItem.imageFlagReason });
+    }
+    if (foundItem?.imageFlagged && foundItem.imageFlagReason) {
+      imageFlagReasons.push({ side: 'found', reason: foundItem.imageFlagReason });
+    }
+
     return {
       id: match.id,
       lostItemId: match.lostItemId,
@@ -189,8 +217,13 @@ export class DataStore {
       reasoning: match.reasoning,
       matchingAttributes: match.matchingAttributes,
       verificationQuestions: match.verificationQuestions || [],
+      hasFlaggedImage: Boolean(
+        match.imageWarning || lostItem?.imageFlagged || foundItem?.imageFlagged,
+      ),
+      imageFlagReasons,
       status: match.status,
       verificationResult: match.verificationResult,
+      meetupSpot: match.meetupSpot || null,
       createdAt: match.createdAt,
     };
   }

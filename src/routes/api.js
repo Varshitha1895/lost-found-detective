@@ -7,8 +7,10 @@ import {
   MAX_IMAGE_BYTES,
 } from '../config.js';
 import {
+  sanitizeAndMaskVerificationId,
   validateImageFile,
   validateItemPayload,
+  validateMeetupPayload,
   validateVerificationAnswers,
 } from '../utils/validation.js';
 
@@ -17,7 +19,7 @@ const upload = multer({
   limits: {
     fileSize: MAX_IMAGE_BYTES,
     files: 1,
-    fields: 12,
+    fields: 20,
   },
 });
 
@@ -45,7 +47,7 @@ function handleImageUpload(req, res, next) {
 /**
  * Creates the REST API router for Lost & Found Detective.
  */
-export function createApiRouter({ store, geminiService, detectiveService }) {
+export function createApiRouter({ store, geminiService, detectiveService, emailService }) {
   const router = express.Router();
 
   router.get('/health', (_req, res) => {
@@ -55,6 +57,8 @@ export function createApiRouter({ store, geminiService, detectiveService }) {
       model: GEMINI_MODEL,
       geminiConfigured: geminiService.isLiveEnabled(),
       aiMode: geminiService.isLiveEnabled() ? 'gemini-live' : 'heuristic-fallback',
+      emailConfigured: emailService ? emailService.isLiveEnabled() : false,
+      emailMode: emailService ? emailService.getMode() : 'mock-console',
       categories: CATEGORIES,
       matchThreshold: MATCH_CONFIDENCE_THRESHOLD,
       stats: store.getStats(),
@@ -139,8 +143,11 @@ export function createApiRouter({ store, geminiService, detectiveService }) {
         return res.status(404).json({ error: 'Item not found.' });
       }
       const matches = await detectiveService.matchItemAgainstStore(item);
+      const emailAlerts = matches.flatMap((m) => m.lastEmailAlerts || []);
       return res.json({
         matches: matches.map((m) => store.toPublicMatch(m)),
+        emailMode: emailService ? emailService.getMode() : 'mock-console',
+        emailAlerts,
         stats: store.getStats(),
       });
     } catch (err) {
@@ -171,11 +178,38 @@ export function createApiRouter({ store, geminiService, detectiveService }) {
         return res.status(400).json({ error: answerCheck.error });
       }
 
+      const idCheck = sanitizeAndMaskVerificationId(req.body?.verificationId);
+      if (!idCheck.valid) {
+        return res.status(400).json({ error: idCheck.error });
+      }
+
       const outcome = await detectiveService.verifyOwnership(
         req.params.id,
         answerCheck.answers,
+        idCheck.maskedId,
       );
 
+      if (outcome.error) {
+        return res.status(outcome.status).json({ error: outcome.error });
+      }
+
+      return res.status(200).json({
+        ...outcome.result,
+        stats: store.getStats(),
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  router.post('/matches/:id/meetup', async (req, res, next) => {
+    try {
+      const check = validateMeetupPayload(req.body);
+      if (!check.valid) {
+        return res.status(400).json({ error: check.error });
+      }
+
+      const outcome = await detectiveService.setMeetupSpot(req.params.id, check.data);
       if (outcome.error) {
         return res.status(outcome.status).json({ error: outcome.error });
       }
@@ -192,6 +226,8 @@ export function createApiRouter({ store, geminiService, detectiveService }) {
   router.get('/notifications', (_req, res) => {
     res.json({
       notifications: store.listNotifications(),
+      emailMode: emailService ? emailService.getMode() : 'mock-console',
+      emailConfigured: emailService ? emailService.isLiveEnabled() : false,
     });
   });
 

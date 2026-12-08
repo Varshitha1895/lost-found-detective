@@ -365,3 +365,478 @@ test('Dedicated Lost & Found SPA routes serve index.html while unknown /api rout
     await srv.close();
   }
 });
+
+test('Phone privacy masking, map coordinates, verified contact unlock, and meetup spot coordination', async () => {
+  const srv = await startTestServer();
+  try {
+    // 1. Report Lost item with phone + map coordinates -> raw phone & email stay masked
+    const postRes = await fetch(`${srv.baseUrl}/api/items`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: 'lost',
+        title: 'Blue Casio Scientific Calculator',
+        category: 'Electronics',
+        description: 'Blue Casio fx-991EX calculator with initials A.K. scratched on back cover.',
+        location: 'Science Building Atrium',
+        timestamp: new Date().toISOString(),
+        contactEmail: 'alex.k@campus.edu',
+        contactPhone: '+1 (555) 777-8899',
+        latitude: 37.4292,
+        longitude: -122.1695,
+      }),
+    });
+    assert.equal(postRes.status, 201);
+    const postData = await postRes.json();
+    assert.equal(postData.item.contactEmail, undefined);
+    assert.equal(postData.item.contactPhone, undefined);
+    assert.equal(postData.item.maskedContact, 'a***@campus.edu');
+    assert.equal(postData.item.maskedPhone, '+***-***-8899');
+    assert.equal(postData.item.isLocationProtected, true);
+    assert.deepEqual(postData.item.coordinates, {
+      latitude: 37.43,
+      longitude: -122.17,
+    });
+
+    // 2. Meetup spot rejected before match is verified
+    const preVerifyMeetup = await fetch(
+      `${srv.baseUrl}/api/matches/match-demo-1/meetup`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          locationName: 'Main Library Security Desk',
+          latitude: 37.4269,
+          longitude: -122.167,
+        }),
+      },
+    );
+    assert.equal(preVerifyMeetup.status, 409);
+
+    // 3. Verify ownership -> unlocks both Email & Phone + coordinates
+    const verifyRes = await fetch(
+      `${srv.baseUrl}/api/matches/match-demo-1/verify`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          answers: [
+            'Yellow Pikachu enamel pin',
+            'Silver Logitech wireless mouse',
+            'Green velcro strap',
+          ],
+        }),
+      },
+    );
+    assert.equal(verifyRes.status, 200);
+    const verifyData = await verifyRes.json();
+    assert.equal(verifyData.approved, true);
+    assert.equal(verifyData.evaluation.handoffContact, 'library.desk@campus.edu');
+    assert.equal(verifyData.evaluation.handoffPhone, '+1 (555) 890-1122');
+    assert.equal(verifyData.evaluation.ownerContact, 'maya.lin@campus.edu');
+    assert.equal(verifyData.evaluation.ownerPhone, '+1 (555) 234-8910');
+    assert.ok(verifyData.evaluation.lostCoordinates);
+    assert.ok(verifyData.evaluation.foundCoordinates);
+
+    // 4. Coordinate meetup spot on the map -> persists on match & emits notification
+    const meetupRes = await fetch(
+      `${srv.baseUrl}/api/matches/match-demo-1/meetup`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          locationName: 'Campus Security & Lost/Found Desk',
+          latitude: 37.4262,
+          longitude: -122.1698,
+          notes: 'Meet at reception counter at 4 PM',
+        }),
+      },
+    );
+    assert.equal(meetupRes.status, 200);
+    const meetupData = await meetupRes.json();
+    assert.equal(
+      meetupData.meetupSpot.locationName,
+      'Campus Security & Lost/Found Desk',
+    );
+    assert.deepEqual(meetupData.meetupSpot.coordinates, {
+      latitude: 37.4262,
+      longitude: -122.1698,
+    });
+    assert.equal(meetupData.notification.type, 'meetup_scheduled');
+  } finally {
+    await srv.close();
+  }
+});
+
+test('Automatic email alerts trigger on report, match, verification, and meetup with live SMTP transporter', async () => {
+  const outbound = [];
+  const srv = await startTestServer({
+    smtp: {
+      host: 'smtp.campus.edu',
+      port: 587,
+      fromEmail: 'detective@campus.edu',
+    },
+    emailTransporter: {
+      async sendMail(mail) {
+        outbound.push(mail);
+        return { messageId: `<test-${outbound.length}@campus.edu>` };
+      },
+    },
+  });
+
+  try {
+    const healthRes = await fetch(`${srv.baseUrl}/api/health`);
+    const health = await healthRes.json();
+    assert.equal(health.emailConfigured, true);
+    assert.equal(health.emailMode, 'smtp-live');
+
+    // 1. Report Found item -> confirmation email sent
+    const foundRes = await fetch(`${srv.baseUrl}/api/items`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: 'found',
+        title: 'Silver MacBook Pro 14 Sleeve',
+        category: 'Electronics',
+        description:
+          'Dark gray zip laptop sleeve with rocket sticker inside flap and orange key tag on zipper.',
+        location: 'Science Building Atrium',
+        timestamp: new Date().toISOString(),
+        contactEmail: 'finder.one@campus.edu',
+        contactPhone: '+1 (555) 111-2222',
+      }),
+    });
+    assert.equal(foundRes.status, 201);
+    const foundData = await foundRes.json();
+    assert.equal(foundData.emailStatus, 'sent');
+    assert.equal(foundData.emailMode, 'smtp-live');
+    assert.ok(outbound.some((m) => m.to === 'finder.one@campus.edu'));
+
+    // 2. Report matching Lost item -> confirmation + match alert emails sent
+    const lostRes = await fetch(`${srv.baseUrl}/api/items`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: 'lost',
+        title: 'Gray MacBook Pro 14 Laptop Sleeve',
+        category: 'Electronics',
+        description:
+          'Lost dark gray MacBook Pro 14 zip sleeve with rocket sticker inside flap and orange key tag on zipper.',
+        location: 'Science Building Atrium',
+        timestamp: new Date().toISOString(),
+        contactEmail: 'owner.two@campus.edu',
+        contactPhone: '+1 (555) 333-4444',
+      }),
+    });
+    assert.equal(lostRes.status, 201);
+    const lostData = await lostRes.json();
+    assert.equal(lostData.emailStatus, 'sent');
+    assert.ok(lostData.emailAlerts.length >= 2);
+    assert.ok(outbound.some((m) => m.to === 'owner.two@campus.edu' && m.subject.includes('Match Found')));
+
+    // 3. Verification reject & approve on preloaded match -> verification emails sent
+    const matchId = lostData.matchesFound[0].id;
+    const rejectRes = await fetch(`${srv.baseUrl}/api/matches/${matchId}/verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ answers: ['wrong', 'wrong', 'wrong'] }),
+    });
+    assert.equal(rejectRes.status, 200);
+    const rejectData = await rejectRes.json();
+    assert.equal(rejectData.approved, false);
+    assert.equal(rejectData.emailStatus, 'sent');
+
+    const approveRes = await fetch(`${srv.baseUrl}/api/matches/match-demo-1/verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        answers: [
+          'Yellow Pikachu enamel pin',
+          'Silver Logitech wireless mouse',
+          'Green velcro strap',
+        ],
+      }),
+    });
+    assert.equal(approveRes.status, 200);
+    const approveData = await approveRes.json();
+    assert.equal(approveData.approved, true);
+    assert.equal(approveData.emailStatus, 'sent');
+    assert.ok(outbound.some((m) => m.to === 'maya.lin@campus.edu' && m.subject.includes('Recovery Code')));
+
+    // 4. Meetup confirmation -> meetup email alerts sent
+    const meetupRes = await fetch(`${srv.baseUrl}/api/matches/match-demo-1/meetup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        locationName: 'Main Library Security Desk',
+        latitude: 37.4269,
+        longitude: -122.167,
+      }),
+    });
+    assert.equal(meetupRes.status, 200);
+    const meetupData = await meetupRes.json();
+    assert.equal(meetupData.emailStatus, 'sent');
+    assert.ok(outbound.some((m) => m.subject.includes('Meetup Spot Confirmed')));
+  } finally {
+    await srv.close();
+  }
+});
+
+function buildTestPngBuffer(width = 640, height = 480, totalLength = 200) {
+  const buf = Buffer.alloc(totalLength, 0x20);
+  // PNG signature + IHDR chunk header + width + height
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(buf, 0);
+  buf.writeUInt32BE(13, 8);
+  buf.write('IHDR', 12, 'ascii');
+  buf.writeUInt32BE(width, 16);
+  buf.writeUInt32BE(height, 20);
+  return buf;
+}
+
+test('Fake, mismatched, and suspicious uploaded images are flagged and cap match scores until verified', async () => {
+  const srv = await startTestServer();
+  try {
+    // 1. Upload legitimate aligned PNG -> not flagged
+    const legitForm = new FormData();
+    legitForm.set('type', 'lost');
+    legitForm.set('title', 'Blue Dell Laptop Backpack');
+    legitForm.set('category', 'Electronics');
+    legitForm.set(
+      'description',
+      'Navy blue Dell padded laptop backpack lost near Main Library 2nd Floor.',
+    );
+    legitForm.set('location', 'Main Library 2nd Floor');
+    legitForm.set('timestamp', new Date().toISOString());
+    legitForm.set('contactEmail', 'legit.owner@campus.edu');
+    legitForm.set('contactPhone', '+1 (555) 123-4567');
+    legitForm.set(
+      'image',
+      new Blob([buildTestPngBuffer(800, 600, 256)], { type: 'image/png' }),
+      'dell_backpack.png',
+    );
+
+    const legitRes = await fetch(`${srv.baseUrl}/api/items`, {
+      method: 'POST',
+      body: legitForm,
+    });
+    assert.equal(legitRes.status, 201);
+    const legitData = await legitRes.json();
+    assert.equal(legitData.item.imageFlagged, false);
+    assert.equal(legitData.item.imageAlignmentStatus, 'aligned');
+
+    // 2. Upload suspicious/mismatched PNG (stock/unrelated filename) against strong text match -> flagged & score capped
+    const fakeForm = new FormData();
+    fakeForm.set('type', 'lost');
+    fakeForm.set('title', 'Blue Dell Laptop Backpack');
+    fakeForm.set('category', 'Electronics');
+    fakeForm.set(
+      'description',
+      'Blue Dell padded laptop backpack lost near Main Library 2nd Floor East Wing with accessories.',
+    );
+    fakeForm.set('location', 'Main Library 2nd Floor East Wing');
+    fakeForm.set('timestamp', new Date().toISOString());
+    fakeForm.set('contactEmail', 'suspicious.user@campus.edu');
+    fakeForm.set('contactPhone', '+1 (555) 999-0000');
+    fakeForm.set(
+      'image',
+      new Blob([buildTestPngBuffer(640, 480, 256)], { type: 'image/png' }),
+      'shutterstock_cat_meme.png',
+    );
+
+    const fakeRes = await fetch(`${srv.baseUrl}/api/items`, {
+      method: 'POST',
+      body: fakeForm,
+    });
+    assert.equal(fakeRes.status, 201);
+    const fakeData = await fakeRes.json();
+    assert.equal(fakeData.item.imageFlagged, true);
+    assert.equal(fakeData.item.imageAlignmentStatus, 'flagged');
+    assert.ok(fakeData.item.imageFlagReason);
+
+    // Check match with item-found-1 is penalized/capped <= 64% and still protects secrets/meetup
+    const match = fakeData.matchesFound.find((m) => m.foundItemId === 'item-found-1');
+    assert.ok(match);
+    assert.ok(match.confidenceScore <= 64, `Expected capped score <= 64, got ${match.confidenceScore}`);
+    assert.equal(match.hasFlaggedImage, true);
+    assert.ok(match.imageFlagReasons.length >= 1);
+    assert.equal(match.foundItem.isDescriptionProtected, true);
+    assert.equal(match.foundItem.contactEmail, undefined);
+    assert.equal(match.foundItem.contactPhone, undefined);
+
+    // Meetup coordination remains blocked until ownership verification succeeds
+    const meetupBlocked = await fetch(
+      `${srv.baseUrl}/api/matches/${match.id}/meetup`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ locationName: 'Library Desk' }),
+      },
+    );
+    assert.equal(meetupBlocked.status, 409);
+
+    // 3. Tiny 1x1 pixel stub PNG -> flagged as suspicious
+    const tinyForm = new FormData();
+    tinyForm.set('type', 'found');
+    tinyForm.set('title', 'Leather Wallet');
+    tinyForm.set('category', 'Wallet');
+    tinyForm.set('description', 'Brown leather wallet found by Student Center steps.');
+    tinyForm.set('location', 'Student Center');
+    tinyForm.set('timestamp', new Date().toISOString());
+    tinyForm.set('contactEmail', 'finder.tiny@campus.edu');
+    tinyForm.set(
+      'image',
+      new Blob([buildTestPngBuffer(1, 1, 180)], { type: 'image/png' }),
+      'wallet_photo.png',
+    );
+    const tinyRes = await fetch(`${srv.baseUrl}/api/items`, {
+      method: 'POST',
+      body: tinyForm,
+    });
+    assert.equal(tinyRes.status, 201);
+    const tinyData = await tinyRes.json();
+    assert.equal(tinyData.item.imageFlagged, true);
+    assert.match(tinyData.item.imageFlagReason, /1x1|small/i);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('Gemini multimodal imageAligned=false flags item and caps match confidence', async () => {
+  const mockGeminiClient = {
+    models: {
+      async generateContent(payload) {
+        const promptText = payload.contents[0]?.text || '';
+        if (promptText.includes('Analyze this reported campus item')) {
+          return {
+            text: JSON.stringify({
+              primaryColor: 'Blue',
+              brand: 'Dell',
+              itemType: 'Laptop Backpack',
+              distinctiveFeatures: ['Padded sleeve'],
+              keywords: ['dell', 'backpack', 'blue'],
+              aiSummary: 'Blue Dell backpack report.',
+              publicSummary: 'Blue backpack reported.',
+              imageAligned: false,
+              imageFlagReason: 'Attached photo depicts a coffee cup rather than a Dell laptop backpack.',
+            }),
+          };
+        }
+        return {
+          text: JSON.stringify({
+            confidenceScore: 92,
+            reasoning: 'Text and location align closely with found Dell backpack.',
+            matchingAttributes: ['Color: Blue', 'Brand: Dell'],
+            verificationQuestions: ['Q1?', 'Q2?', 'Q3?'],
+            expectedClues: ['Clue 1', 'Clue 2', 'Clue 3'],
+          }),
+        };
+      },
+    },
+  };
+
+  const srv = await startTestServer({
+    geminiApiKey: 'test-key-placeholder',
+    geminiClient: mockGeminiClient,
+  });
+
+  try {
+    const form = new FormData();
+    form.set('type', 'lost');
+    form.set('title', 'Blue Dell Backpack');
+    form.set('category', 'Electronics');
+    form.set('description', 'Lost blue Dell backpack near Main Library 2nd Floor.');
+    form.set('location', 'Main Library');
+    form.set('timestamp', new Date().toISOString());
+    form.set('contactEmail', 'gemini.check@campus.edu');
+    form.set(
+      'image',
+      new Blob([buildTestPngBuffer(640, 480, 220)], { type: 'image/png' }),
+      'backpack.png',
+    );
+
+    const res = await fetch(`${srv.baseUrl}/api/items`, {
+      method: 'POST',
+      body: form,
+    });
+    assert.equal(res.status, 201);
+    const data = await res.json();
+    assert.equal(data.item.imageFlagged, true);
+    assert.match(data.item.imageFlagReason, /coffee cup/i);
+    assert.ok(data.matchesFound.length >= 1);
+    assert.ok(data.matchesFound[0].confidenceScore <= 64);
+    assert.equal(data.matchesFound[0].hasFlaggedImage, true);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('Customer safety protections: masked Aadhar/ID, location protection, camera JPEG upload, and Permissions-Policy', async () => {
+  const srv = await startTestServer();
+  try {
+    const healthRes = await fetch(`${srv.baseUrl}/api/health`);
+    assert.match(
+      healthRes.headers.get('permissions-policy') || '',
+      /camera=\(self\)/,
+    );
+
+    // 1. Camera-captured JPEG upload + full 12-digit Aadhar + exact location
+    const jpegBuf = Buffer.alloc(220, 0xaa);
+    Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]).copy(jpegBuf, 0);
+
+    const form = new FormData();
+    form.set('type', 'lost');
+    form.set('title', 'Navy Blue Dell Laptop Backpack');
+    form.set('category', 'Electronics');
+    form.set(
+      'description',
+      'Lost navy blue Dell laptop backpack with yellow Pikachu pin and silver Logitech mouse.',
+    );
+    form.set('location', 'Main Campus Library - 2nd Floor Room 215');
+    form.set('latitude', '37.4268');
+    form.set('longitude', '-122.1672');
+    form.set('timestamp', new Date().toISOString());
+    form.set('contactEmail', 'camera.user@campus.edu');
+    form.set('contactPhone', '+1 (555) 222-3344');
+    form.set('verificationId', '1234 5678 9012');
+    form.set('image', new Blob([jpegBuf], { type: 'image/jpeg' }), 'camera_capture_item.jpg');
+
+    const postRes = await fetch(`${srv.baseUrl}/api/items`, {
+      method: 'POST',
+      body: form,
+    });
+    assert.equal(postRes.status, 201);
+    const postData = await postRes.json();
+    const rawResponseText = JSON.stringify(postData);
+    assert.equal(rawResponseText.includes('1234 5678 9012'), false);
+    assert.equal(rawResponseText.includes('Room 215'), false);
+    assert.equal(postData.item.maskedVerificationId, 'Aadhar •••• •••• 9012');
+    assert.equal(postData.item.isLocationProtected, true);
+    assert.equal(postData.item.imageFlagged, false);
+    assert.equal(postData.item.imageAlignmentStatus, 'aligned');
+
+    // 2. Verify match with optional claimant Verification ID -> unlocks exact locations & masked claimant ID
+    const verifyRes = await fetch(
+      `${srv.baseUrl}/api/matches/match-demo-1/verify`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          answers: [
+            'Yellow Pikachu enamel pin',
+            'Silver Logitech wireless mouse',
+            'Green velcro strap',
+          ],
+          verificationId: 'STU-2026-9988',
+        }),
+      },
+    );
+    assert.equal(verifyRes.status, 200);
+    const verifyData = await verifyRes.json();
+    assert.equal(verifyData.approved, true);
+    assert.equal(verifyData.evaluation.claimantMaskedId, 'Campus ID ST***9988');
+    assert.equal(verifyData.evaluation.pickupLocation, 'Main Library 2nd Floor East Wing');
+    assert.equal(verifyData.evaluation.ownerLocation, 'Main Campus Library - 2nd Floor');
+  } finally {
+    await srv.close();
+  }
+});
