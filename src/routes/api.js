@@ -114,6 +114,24 @@ export function createApiRouter({ store, geminiService, detectiveService }) {
     }
   });
 
+  router.get('/items/:id', (req, res) => {
+    const item = store.getItemById(req.params.id);
+    if (!item) {
+      return res.status(404).json({ error: 'Item not found.' });
+    }
+
+    const minScoreParam = Number.parseInt(req.query.minScore || '', 10);
+    const minScore = Number.isFinite(minScoreParam)
+      ? minScoreParam
+      : MATCH_CONFIDENCE_THRESHOLD;
+
+    return res.json({
+      item: store.toPublicItem(item),
+      matches: store.getMatchesForItem(item.id, { minScore }),
+      stats: store.getStats(),
+    });
+  });
+
   router.post('/items/:id/rematch', async (req, res, next) => {
     try {
       const item = store.getItemById(req.params.id);
@@ -135,9 +153,13 @@ export function createApiRouter({ store, geminiService, detectiveService }) {
     const minScore = Number.isFinite(minScoreParam)
       ? minScoreParam
       : MATCH_CONFIDENCE_THRESHOLD;
+    const itemId =
+      typeof req.query.itemId === 'string' && req.query.itemId.trim()
+        ? req.query.itemId.trim()
+        : undefined;
 
     res.json({
-      matches: store.listMatches({ minScore }),
+      matches: store.listMatches({ minScore, itemId }),
       stats: store.getStats(),
     });
   });

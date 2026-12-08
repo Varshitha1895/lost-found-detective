@@ -115,12 +115,20 @@ export class DataStore {
     return this.matches.get(id) || null;
   }
 
-  listMatches({ minScore = 0 } = {}) {
-    const all = Array.from(this.matches.values()).filter(
-      (m) => m.confidenceScore >= minScore,
-    );
+  listMatches({ minScore = 0, itemId } = {}) {
+    const all = Array.from(this.matches.values()).filter((m) => {
+      if (m.confidenceScore < minScore) return false;
+      if (itemId && m.lostItemId !== itemId && m.foundItemId !== itemId) {
+        return false;
+      }
+      return true;
+    });
     all.sort((a, b) => b.confidenceScore - a.confidenceScore);
     return all.map((m) => this.toPublicMatch(m));
+  }
+
+  getMatchesForItem(itemId, { minScore = 0 } = {}) {
+    return this.listMatches({ minScore, itemId });
   }
 
   addNotification(notification) {

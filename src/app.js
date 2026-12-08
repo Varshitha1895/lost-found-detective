@@ -65,8 +65,19 @@ export function createApp(options = {}) {
 
   app.use(express.static(PUBLIC_DIR));
 
-  // Fallback for root or unknown non-API routes
-  app.get('/', (_req, res) => {
+  // Fallback for root and dedicated SPA client routes
+  const spaRoutes = [
+    '/',
+    '/overview',
+    '/lost',
+    '/lost/:id',
+    '/found',
+    '/found/:id',
+    '/report',
+    '/matches',
+    '/notifications',
+  ];
+  app.get(spaRoutes, (_req, res) => {
     res.sendFile(path.join(PUBLIC_DIR, 'index.html'));
   });
 

@@ -288,3 +288,80 @@ test('Live Gemini SDK integration path works with injected @google/genai client 
     await srv.close();
   }
 });
+
+test('GET /api/items/:id and /api/matches?itemId= support side-by-side comparison without leaking Found subtle details', async () => {
+  const srv = await startTestServer();
+  try {
+    // 1. Inspect Lost item -> returns matching Found item(s) with protected summary
+    const lostRes = await fetch(`${srv.baseUrl}/api/items/item-lost-1`);
+    assert.equal(lostRes.status, 200);
+    const lostData = await lostRes.json();
+    assert.equal(lostData.item.id, 'item-lost-1');
+    assert.equal(lostData.item.type, 'lost');
+    assert.ok(lostData.matches.length >= 1);
+
+    const bestMatch = lostData.matches[0];
+    assert.equal(bestMatch.lostItemId, 'item-lost-1');
+    assert.equal(bestMatch.foundItemId, 'item-found-1');
+    assert.equal(bestMatch.expectedClues, undefined);
+    assert.equal(bestMatch.foundItem.isDescriptionProtected, true);
+    assert.equal(bestMatch.foundItem.contactEmail, undefined);
+    assert.equal(bestMatch.foundItem.description.includes('Pikachu'), false);
+
+    // 2. Inspect Found item -> returns matching Lost item(s) while keeping Found item protected
+    const foundRes = await fetch(`${srv.baseUrl}/api/items/item-found-1`);
+    assert.equal(foundRes.status, 200);
+    const foundData = await foundRes.json();
+    assert.equal(foundData.item.id, 'item-found-1');
+    assert.equal(foundData.item.type, 'found');
+    assert.equal(foundData.item.isDescriptionProtected, true);
+    assert.equal(foundData.item.description.includes('Pikachu'), false);
+    assert.ok(foundData.matches.length >= 1);
+    assert.equal(foundData.matches[0].lostItem.id, 'item-lost-1');
+    assert.equal(foundData.matches[0].expectedClues, undefined);
+
+    // 3. Filter /api/matches by itemId
+    const filteredMatchesRes = await fetch(
+      `${srv.baseUrl}/api/matches?itemId=item-found-2`,
+    );
+    assert.equal(filteredMatchesRes.status, 200);
+    const filteredMatches = await filteredMatchesRes.json();
+    assert.equal(filteredMatches.matches.length, 1);
+    assert.equal(filteredMatches.matches[0].id, 'match-demo-2');
+
+    // 4. Unknown item returns 404
+    const missingRes = await fetch(`${srv.baseUrl}/api/items/does-not-exist`);
+    assert.equal(missingRes.status, 404);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('Dedicated Lost & Found SPA routes serve index.html while unknown /api routes return 404 JSON', async () => {
+  const srv = await startTestServer();
+  try {
+    for (const route of [
+      '/',
+      '/lost',
+      '/lost/item-lost-1',
+      '/found',
+      '/found/item-found-1',
+      '/report',
+      '/matches',
+      '/notifications',
+    ]) {
+      const res = await fetch(`${srv.baseUrl}${route}`);
+      assert.equal(res.status, 200, `Expected 200 for ${route}`);
+      const html = await res.text();
+      assert.match(html, /id="view-lost"/);
+      assert.match(html, /id="view-found"/);
+    }
+
+    const unknownApi = await fetch(`${srv.baseUrl}/api/unknown-route`);
+    assert.equal(unknownApi.status, 404);
+    const errJson = await unknownApi.json();
+    assert.equal(errJson.error, 'API endpoint not found.');
+  } finally {
+    await srv.close();
+  }
+});

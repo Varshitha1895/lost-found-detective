@@ -1,9 +1,18 @@
 const state = {
+  allItems: [],
   items: [],
   matches: [],
   notifications: [],
   activeMatchId: null,
   lastFocusedTrigger: null,
+  currentRoute: 'overview',
+  selectedLostId: null,
+  selectedFoundId: null,
+  rematchingItemId: null,
+  itemFilterState: {
+    lost: { search: '', category: 'All', status: 'all' },
+    found: { search: '', category: 'All', status: 'all' },
+  },
 };
 
 const els = {
@@ -13,7 +22,33 @@ const els = {
   statFound: document.getElementById('stat-found'),
   statMatches: document.getElementById('stat-matches'),
   statRecovered: document.getElementById('stat-recovered'),
+  navLostCount: document.getElementById('nav-lost-count'),
+  navFoundCount: document.getElementById('nav-found-count'),
+  navLinks: Array.from(document.querySelectorAll('.main-nav .nav-link[data-nav-route]')),
+  viewOverview: document.getElementById('view-overview'),
+  viewLost: document.getElementById('view-lost'),
+  viewFound: document.getElementById('view-found'),
+  lostSearch: document.getElementById('lost-search'),
+  lostFilterCategory: document.getElementById('lost-filter-category'),
+  lostFilterStatus: document.getElementById('lost-filter-status'),
+  lostListCount: document.getElementById('lost-list-count'),
+  lostSelectorList: document.getElementById('lost-selector-list'),
+  lostComparisonStage: document.getElementById('lost-comparison-stage'),
+  foundSearch: document.getElementById('found-search'),
+  foundFilterCategory: document.getElementById('found-filter-category'),
+  foundFilterStatus: document.getElementById('found-filter-status'),
+  foundListCount: document.getElementById('found-list-count'),
+  foundSelectorList: document.getElementById('found-selector-list'),
+  foundComparisonStage: document.getElementById('found-comparison-stage'),
+  btnReportLost: document.getElementById('btn-report-lost'),
+  btnReportFound: document.getElementById('btn-report-found'),
+  reportSection: document.getElementById('report-section'),
+  matchesSection: document.getElementById('matches-section'),
+  notificationsSection: document.getElementById('notifications-section'),
   reportForm: document.getElementById('report-form'),
+  typeLostRadio: document.getElementById('type-lost'),
+  typeFoundRadio: document.getElementById('type-found'),
+  itemTitleInput: document.getElementById('item-title'),
   timestampInput: document.getElementById('item-timestamp'),
   imageInput: document.getElementById('item-image'),
   imagePreviewWrap: document.getElementById('image-preview-wrap'),
@@ -75,10 +110,14 @@ function createEl(tag, className, text) {
 
 function updateStats(stats) {
   if (!stats) return;
-  els.statLost.textContent = String(stats.lostCount ?? 0);
-  els.statFound.textContent = String(stats.foundCount ?? 0);
+  const lostCount = stats.lostCount ?? 0;
+  const foundCount = stats.foundCount ?? 0;
+  els.statLost.textContent = String(lostCount);
+  els.statFound.textContent = String(foundCount);
   els.statMatches.textContent = String(stats.potentialMatchesCount ?? 0);
   els.statRecovered.textContent = String(stats.recoveredCount ?? 0);
+  if (els.navLostCount) els.navLostCount.textContent = String(lostCount);
+  if (els.navFoundCount) els.navFoundCount.textContent = String(foundCount);
 }
 
 async function fetchJson(url, options = {}) {
@@ -88,6 +127,179 @@ async function fetchJson(url, options = {}) {
     throw new Error(data.error || `Request failed (${res.status})`);
   }
   return data;
+}
+
+function parseLocationRoute(pathname = window.location.pathname) {
+  const clean = pathname.replace(/\/+$/, '') || '/';
+  if (clean === '/lost') return { route: 'lost', itemId: null };
+  if (clean.startsWith('/lost/')) {
+    return { route: 'lost', itemId: decodeURIComponent(clean.slice('/lost/'.length)) };
+  }
+  if (clean === '/found') return { route: 'found', itemId: null };
+  if (clean.startsWith('/found/')) {
+    return { route: 'found', itemId: decodeURIComponent(clean.slice('/found/'.length)) };
+  }
+  if (clean === '/report') return { route: 'report', itemId: null };
+  if (clean === '/matches') return { route: 'matches', itemId: null };
+  if (clean === '/notifications') return { route: 'notifications', itemId: null };
+  return { route: 'overview', itemId: null };
+}
+
+function buildRoutePath(route, itemId = null) {
+  if (route === 'lost') return itemId ? `/lost/${encodeURIComponent(itemId)}` : '/lost';
+  if (route === 'found') return itemId ? `/found/${encodeURIComponent(itemId)}` : '/found';
+  if (route === 'report') return '/report';
+  if (route === 'matches') return '/matches';
+  if (route === 'notifications') return '/notifications';
+  return '/';
+}
+
+function navigateTo(route, { itemId = null, replace = false, reportType = null } = {}) {
+  state.currentRoute = route;
+
+  if (route === 'lost' && itemId) {
+    state.selectedLostId = itemId;
+  } else if (route === 'found' && itemId) {
+    state.selectedFoundId = itemId;
+  }
+
+  const targetPath = buildRoutePath(route, itemId);
+  if (window.location.pathname !== targetPath) {
+    if (replace) {
+      history.replaceState({ route, itemId }, '', targetPath);
+    } else {
+      history.pushState({ route, itemId }, '', targetPath);
+    }
+  }
+
+  if (reportType === 'lost') {
+    els.typeLostRadio.checked = true;
+  } else if (reportType === 'found') {
+    els.typeFoundRadio.checked = true;
+  }
+
+  applyRouteView();
+
+  if (route === 'report' && els.reportSection) {
+    els.reportSection.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    els.itemTitleInput?.focus();
+  } else if (route === 'matches' && els.matchesSection) {
+    els.matchesSection.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  } else if (route === 'notifications' && els.notificationsSection) {
+    els.notificationsSection.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  } else if (route === 'lost' || route === 'found') {
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+}
+
+function applyRouteView() {
+  const isLost = state.currentRoute === 'lost';
+  const isFound = state.currentRoute === 'found';
+  const isOverview = !isLost && !isFound;
+
+  els.viewLost.hidden = !isLost;
+  els.viewFound.hidden = !isFound;
+  els.viewOverview.hidden = !isOverview;
+
+  for (const link of els.navLinks) {
+    const navRoute = link.dataset.navRoute;
+    const isActive =
+      navRoute === state.currentRoute ||
+      (isOverview && navRoute === 'overview' && state.currentRoute === 'overview');
+    link.classList.toggle('is-active', isActive);
+    if (isActive) {
+      link.setAttribute('aria-current', 'page');
+    } else {
+      link.removeAttribute('aria-current');
+    }
+  }
+
+  if (isLost) {
+    renderDedicatedView('lost');
+  } else if (isFound) {
+    renderDedicatedView('found');
+  }
+}
+
+function getMatchesForItem(itemId) {
+  return state.matches
+    .filter((m) => m.lostItemId === itemId || m.foundItemId === itemId)
+    .sort((a, b) => b.confidenceScore - a.confidenceScore);
+}
+
+function resolveSelectedItemId(itemType, filteredItems) {
+  const currentId = itemType === 'lost' ? state.selectedLostId : state.selectedFoundId;
+  if (currentId && filteredItems.some((item) => item.id === currentId)) {
+    return currentId;
+  }
+  const fallbackItem = filteredItems[0] || null;
+  const nextId = fallbackItem ? fallbackItem.id : null;
+  if (itemType === 'lost') {
+    state.selectedLostId = nextId;
+  } else {
+    state.selectedFoundId = nextId;
+  }
+  return nextId;
+}
+
+async function selectDedicatedItem(itemType, itemId) {
+  if (itemType === 'lost') {
+    state.selectedLostId = itemId;
+  } else {
+    state.selectedFoundId = itemId;
+  }
+
+  const targetPath = buildRoutePath(itemType, itemId);
+  if (window.location.pathname !== targetPath) {
+    history.pushState({ route: itemType, itemId }, '', targetPath);
+  }
+
+  renderDedicatedView(itemType);
+
+  try {
+    const detail = await fetchJson(`/api/items/${encodeURIComponent(itemId)}?minScore=50`);
+    if (detail.item) {
+      const idx = state.allItems.findIndex((i) => i.id === detail.item.id);
+      if (idx >= 0) {
+        state.allItems[idx] = detail.item;
+      }
+    }
+    if (Array.isArray(detail.matches)) {
+      for (const m of detail.matches) {
+        const idx = state.matches.findIndex((existing) => existing.id === m.id);
+        if (idx >= 0) {
+          state.matches[idx] = m;
+        } else {
+          state.matches.push(m);
+        }
+      }
+      state.matches.sort((a, b) => b.confidenceScore - a.confidenceScore);
+    }
+    renderDedicatedView(itemType);
+  } catch {
+    // Keep already-loaded state rendered if detail refresh fails transiently
+  }
+}
+
+async function rematchItem(itemId, itemType, triggerBtn) {
+  state.rematchingItemId = itemId;
+  if (triggerBtn) {
+    triggerBtn.disabled = true;
+    triggerBtn.textContent = 'Scanning AI Matches...';
+  }
+  try {
+    await fetchJson(`/api/items/${encodeURIComponent(itemId)}/rematch`, {
+      method: 'POST',
+    });
+    await loadAllData();
+    if (state.currentRoute === itemType) {
+      renderDedicatedView(itemType);
+    }
+  } catch (err) {
+    showBanner(els.formFeedback, err.message, 'error');
+  } finally {
+    state.rematchingItemId = null;
+  }
 }
 
 async function loadHealth() {
@@ -114,20 +326,449 @@ async function loadAllData() {
   if (typeFilter !== 'all') itemQuery.set('type', typeFilter);
   if (catFilter !== 'All') itemQuery.set('category', catFilter);
 
-  const [itemsRes, matchesRes, notifRes] = await Promise.all([
-    fetchJson(`/api/items?${itemQuery.toString()}`),
+  const [allItemsRes, filteredItemsRes, matchesRes, notifRes] = await Promise.all([
+    fetchJson('/api/items'),
+    itemQuery.toString()
+      ? fetchJson(`/api/items?${itemQuery.toString()}`)
+      : Promise.resolve(null),
     fetchJson('/api/matches?minScore=50'),
     fetchJson('/api/notifications'),
   ]);
 
-  state.items = itemsRes.items || [];
+  state.allItems = allItemsRes.items || [];
+  state.items = filteredItemsRes ? filteredItemsRes.items || [] : state.allItems;
   state.matches = matchesRes.matches || [];
   state.notifications = notifRes.notifications || [];
 
-  updateStats(matchesRes.stats || itemsRes.stats);
+  updateStats(matchesRes.stats || allItemsRes.stats);
   renderMatches();
   renderItems();
   renderNotifications();
+
+  if (state.currentRoute === 'lost') {
+    renderDedicatedView('lost');
+  } else if (state.currentRoute === 'found') {
+    renderDedicatedView('found');
+  }
+}
+
+function buildMetaGrid(item) {
+  const dl = createEl('dl', 'pakka-meta-grid');
+  const entries = [
+    ['Category', item.category],
+    ['Location', item.location],
+    ['Date / Time', formatDateTime(item.timestamp)],
+    ['Contact', item.maskedContact],
+  ];
+
+  for (const [label, value] of entries) {
+    const row = createEl('div', 'pakka-meta-row');
+    row.appendChild(createEl('dt', '', label));
+    row.appendChild(createEl('dd', '', value || 'Unspecified'));
+    dl.appendChild(row);
+  }
+  return dl;
+}
+
+function buildAttributeChips(item) {
+  const chips = createEl('div', 'chips-row');
+  if (item.attributes?.primaryColor && item.attributes.primaryColor !== 'Unspecified') {
+    chips.appendChild(createEl('span', 'chip', `Color: ${item.attributes.primaryColor}`));
+  }
+  if (item.attributes?.brand && item.attributes.brand !== 'Unbranded') {
+    chips.appendChild(createEl('span', 'chip', `Brand: ${item.attributes.brand}`));
+  }
+  return chips;
+}
+
+function buildProtectedNotice(item) {
+  if (!item.isDescriptionProtected) return null;
+  return createEl(
+    'div',
+    'protected-notice',
+    'Subtle Details Protected: Only the public summary is visible until ownership is verified.',
+  );
+}
+
+function buildItemMedia(item) {
+  if (item.imageDataUrl) {
+    const img = createEl('img', 'pakka-photo');
+    img.src = item.imageDataUrl;
+    img.alt = `Uploaded photo of ${item.title}`;
+    return img;
+  }
+  return createEl(
+    'div',
+    'pakka-photo-placeholder',
+    `No photo attached • ${item.category}`,
+  );
+}
+
+function buildConfidenceBlock(match, rankIndex) {
+  const wrap = createEl('div', 'pakka-match-top');
+
+  const left = createEl('div', 'confidence-wrap');
+  if (rankIndex === 0) {
+    left.appendChild(createEl('span', 'badge badge-best', '#1 Best Match'));
+  } else {
+    left.appendChild(createEl('span', 'badge badge-info', `Match #${rankIndex + 1}`));
+  }
+  left.appendChild(createEl('span', 'confidence-score', `${match.confidenceScore}% AI Match`));
+
+  const bar = createEl('div', 'confidence-bar');
+  bar.setAttribute('role', 'progressbar');
+  bar.setAttribute('aria-label', `Match confidence ${match.confidenceScore} percent`);
+  bar.setAttribute('aria-valuemin', '0');
+  bar.setAttribute('aria-valuemax', '100');
+  bar.setAttribute('aria-valuenow', String(match.confidenceScore));
+  const fill = createEl('div', 'confidence-fill');
+  fill.style.width = `${match.confidenceScore}%`;
+  bar.appendChild(fill);
+  left.appendChild(bar);
+  wrap.appendChild(left);
+
+  wrap.appendChild(buildMatchStatusBadge(match));
+  return wrap;
+}
+
+function buildMatchStatusBadge(match) {
+  if (match.status === 'verified') {
+    return createEl(
+      'span',
+      'badge badge-recovered',
+      `Recovered (${match.verificationResult?.recoveryCode || 'Verified'})`,
+    );
+  }
+  if (match.status === 'verification_failed') {
+    return createEl('span', 'badge badge-warn', 'Verification Retry Available');
+  }
+  return createEl('span', 'badge badge-info', 'Ready for Ownership Check');
+}
+
+function renderDedicatedView(itemType) {
+  const isLost = itemType === 'lost';
+  const selectorListEl = isLost ? els.lostSelectorList : els.foundSelectorList;
+  const stageEl = isLost ? els.lostComparisonStage : els.foundComparisonStage;
+  const countEl = isLost ? els.lostListCount : els.foundListCount;
+  const filters = state.itemFilterState[itemType];
+  const searchTerm = filters.search.trim().toLowerCase();
+
+  const itemsOfType = state.allItems.filter((item) => item.type === itemType);
+  const filtered = itemsOfType.filter((item) => {
+    if (filters.category !== 'All' && item.category !== filters.category) return false;
+    if (filters.status !== 'all' && item.status !== filters.status) return false;
+    if (searchTerm) {
+      const haystack = `${item.title} ${item.location} ${item.description} ${item.category}`.toLowerCase();
+      if (!haystack.includes(searchTerm)) return false;
+    }
+    return true;
+  });
+
+  countEl.textContent = String(filtered.length);
+  selectorListEl.replaceChildren();
+
+  if (filtered.length === 0) {
+    const emptyList = createEl(
+      'div',
+      'empty-state',
+      itemsOfType.length === 0
+        ? `No ${itemType} items reported yet.`
+        : `No ${itemType} items match your current filters.`,
+    );
+    selectorListEl.appendChild(emptyList);
+
+    stageEl.replaceChildren();
+    const emptyStage = createEl('div', 'panel empty-state');
+    emptyStage.textContent = `Select or report a ${isLost ? 'Lost' : 'Found'} item to see side-by-side matches.`;
+    stageEl.appendChild(emptyStage);
+    return;
+  }
+
+  const selectedId = resolveSelectedItemId(itemType, filtered);
+  const selectedItem = filtered.find((i) => i.id === selectedId) || filtered[0];
+
+  for (const item of filtered) {
+    const itemMatches = getMatchesForItem(item.id);
+    const bestScore = itemMatches[0]?.confidenceScore ?? null;
+    const isSelected = item.id === selectedItem.id;
+
+    const cardBtn = createEl(
+      'button',
+      `selector-card ${isSelected ? 'is-selected' : ''}`,
+    );
+    cardBtn.type = 'button';
+    cardBtn.setAttribute('aria-pressed', isSelected ? 'true' : 'false');
+
+    const top = createEl('div', 'selector-card-top');
+    top.appendChild(
+      createEl(
+        'span',
+        `badge ${item.status === 'recovered' ? 'badge-recovered' : isLost ? 'badge-lost' : 'badge-found'}`,
+        item.status === 'recovered' ? 'Recovered' : item.category,
+      ),
+    );
+    if (bestScore !== null) {
+      top.appendChild(
+        createEl(
+          'span',
+          'badge badge-info',
+          `${itemMatches.length} Match${itemMatches.length === 1 ? '' : 'es'} • ${bestScore}%`,
+        ),
+      );
+    } else {
+      top.appendChild(createEl('span', 'badge', 'No Matches'));
+    }
+    cardBtn.appendChild(top);
+
+    const bodyRow = createEl('div', 'selector-card-body');
+    if (item.imageDataUrl) {
+      const thumb = createEl('img', 'selector-thumb');
+      thumb.src = item.imageDataUrl;
+      thumb.alt = item.title;
+      bodyRow.appendChild(thumb);
+    }
+
+    const textWrap = createEl('div', 'selector-card-text');
+    textWrap.appendChild(createEl('strong', 'selector-card-title', item.title));
+    textWrap.appendChild(
+      createEl(
+        'span',
+        'selector-card-meta',
+        `${item.location} • ${formatDateTime(item.timestamp)}`,
+      ),
+    );
+    bodyRow.appendChild(textWrap);
+    cardBtn.appendChild(bodyRow);
+
+    cardBtn.addEventListener('click', () => selectDedicatedItem(itemType, item.id));
+    selectorListEl.appendChild(cardBtn);
+  }
+
+  renderPakkaPakkanaStage(stageEl, selectedItem);
+}
+
+function renderPakkaPakkanaStage(stageEl, selectedItem) {
+  stageEl.replaceChildren();
+  const isLost = selectedItem.type === 'lost';
+  const itemMatches = getMatchesForItem(selectedItem.id);
+
+  const shell = createEl('div', 'pakka-pakkana-grid');
+
+  // Left Column: Selected Item being inspected
+  const primaryCol = createEl('div', 'panel pakka-primary-col');
+  const primaryHeader = createEl('div', 'pakka-col-header');
+  primaryHeader.appendChild(
+    createEl(
+      'span',
+      `badge ${isLost ? 'badge-lost' : 'badge-found'}`,
+      isLost ? 'Selected Lost Item' : 'Selected Found Item',
+    ),
+  );
+  primaryHeader.appendChild(
+    createEl(
+      'span',
+      `badge ${selectedItem.status === 'recovered' ? 'badge-recovered' : 'badge-info'}`,
+      selectedItem.status === 'recovered' ? 'Recovered' : 'Open Report',
+    ),
+  );
+  primaryCol.appendChild(primaryHeader);
+
+  primaryCol.appendChild(createEl('h3', 'pakka-item-title', selectedItem.title));
+  primaryCol.appendChild(buildItemMedia(selectedItem));
+  primaryCol.appendChild(buildMetaGrid(selectedItem));
+
+  const primaryChips = buildAttributeChips(selectedItem);
+  if (primaryChips.childElementCount > 0) {
+    primaryCol.appendChild(primaryChips);
+  }
+
+  const protectedNotice = buildProtectedNotice(selectedItem);
+  if (protectedNotice) {
+    primaryCol.appendChild(protectedNotice);
+  }
+
+  const descWrap = createEl('div', 'pakka-desc-block');
+  descWrap.appendChild(
+    createEl(
+      'span',
+      'pakka-section-label',
+      selectedItem.isDescriptionProtected ? 'Public Summary' : 'Item Description',
+    ),
+  );
+  descWrap.appendChild(createEl('p', 'pakka-desc-text', selectedItem.description));
+  primaryCol.appendChild(descWrap);
+
+  const primaryActions = createEl('div', 'pakka-primary-actions');
+  const rematchBtn = createEl('button', 'btn btn-secondary btn-small', 'Re-scan AI Matches');
+  rematchBtn.type = 'button';
+  rematchBtn.disabled = state.rematchingItemId === selectedItem.id;
+  rematchBtn.addEventListener('click', (evt) =>
+    rematchItem(selectedItem.id, selectedItem.type, evt.currentTarget),
+  );
+  primaryActions.appendChild(rematchBtn);
+  primaryCol.appendChild(primaryActions);
+
+  // Right Column: Best Matching Opposite-Type Items (Side-by-Side)
+  const matchesCol = createEl('div', 'pakka-matches-col');
+  const matchesHeader = createEl('div', 'panel pakka-matches-header');
+  const oppositeLabel = isLost ? 'Found' : 'Lost';
+  matchesHeader.appendChild(
+    createEl(
+      'h3',
+      '',
+      `Best Matching ${oppositeLabel} Items (${itemMatches.length}) — Pakka Pakkana`,
+    ),
+  );
+  matchesHeader.appendChild(
+    createEl(
+      'p',
+      'panel-desc',
+      isLost
+        ? 'Compare matching Found items side-by-side with your Lost report. Found subtle details remain protected until you pass verification.'
+        : 'Compare matching Lost items side-by-side with this Found item without exposing protected Found-item subtle clues.',
+    ),
+  );
+  matchesCol.appendChild(matchesHeader);
+
+  if (itemMatches.length === 0) {
+    const emptyMatches = createEl('div', 'panel empty-state');
+    emptyMatches.appendChild(
+      createEl(
+        'p',
+        '',
+        `No matching ${oppositeLabel} items with >= 50% AI confidence yet for "${selectedItem.title}".`,
+      ),
+    );
+    const actions = createEl('div', 'empty-actions-row');
+    const scanBtn = createEl('button', 'btn btn-primary btn-small', 'Run AI Match Scan');
+    scanBtn.type = 'button';
+    scanBtn.addEventListener('click', (evt) =>
+      rematchItem(selectedItem.id, selectedItem.type, evt.currentTarget),
+    );
+    const browseLink = createEl(
+      'a',
+      'btn btn-secondary btn-small',
+      `Browse ${oppositeLabel} Items`,
+    );
+    browseLink.href = isLost ? '/found' : '/lost';
+    browseLink.dataset.navRoute = isLost ? 'found' : 'lost';
+    actions.appendChild(scanBtn);
+    actions.appendChild(browseLink);
+    emptyMatches.appendChild(actions);
+    matchesCol.appendChild(emptyMatches);
+  } else {
+    itemMatches.forEach((match, index) => {
+      const counterpart = isLost ? match.foundItem : match.lostItem;
+      const card = createEl(
+        'article',
+        `panel pakka-match-card ${match.status === 'verified' ? 'verified' : ''} ${index === 0 ? 'is-best-match' : ''}`,
+      );
+
+      card.appendChild(buildConfidenceBlock(match, index));
+
+      if (counterpart) {
+        const typeRow = createEl('div', 'pakka-counterpart-badges');
+        typeRow.appendChild(
+          createEl(
+            'span',
+            `badge ${counterpart.type === 'lost' ? 'badge-lost' : 'badge-found'}`,
+            counterpart.type === 'lost' ? 'Matching Lost Item' : 'Matching Found Item',
+          ),
+        );
+        typeRow.appendChild(
+          createEl(
+            'span',
+            `badge ${counterpart.status === 'recovered' ? 'badge-recovered' : 'badge-info'}`,
+            counterpart.status === 'recovered' ? 'Recovered' : counterpart.category,
+          ),
+        );
+        card.appendChild(typeRow);
+
+        card.appendChild(createEl('h4', 'pakka-match-title', counterpart.title));
+
+        const contentSplit = createEl('div', 'pakka-card-content-split');
+        contentSplit.appendChild(buildItemMedia(counterpart));
+        contentSplit.appendChild(buildMetaGrid(counterpart));
+        card.appendChild(contentSplit);
+
+        const cpProtected = buildProtectedNotice(counterpart);
+        if (cpProtected) {
+          card.appendChild(cpProtected);
+        }
+
+        const cpDesc = createEl('div', 'pakka-desc-block');
+        cpDesc.appendChild(
+          createEl(
+            'span',
+            'pakka-section-label',
+            counterpart.isDescriptionProtected ? 'Protected Public Summary' : 'Lost Report Details',
+          ),
+        );
+        cpDesc.appendChild(createEl('p', 'pakka-desc-text', counterpart.description));
+        card.appendChild(cpDesc);
+      }
+
+      const reasonBox = createEl('div', 'pakka-reason-box');
+      reasonBox.appendChild(createEl('strong', '', 'AI Match Reason: '));
+      reasonBox.appendChild(document.createTextNode(match.reasoning));
+      card.appendChild(reasonBox);
+
+      const chipsRow = createEl('div', 'chips-row');
+      for (const attr of match.matchingAttributes || []) {
+        chipsRow.appendChild(createEl('span', 'chip', attr));
+      }
+      if (chipsRow.childElementCount > 0) {
+        card.appendChild(chipsRow);
+      }
+
+      const footer = createEl('div', 'match-footer');
+      if (match.status === 'verified') {
+        const handoff = match.verificationResult?.handoffContact
+          ? `Recovered (${match.verificationResult.recoveryCode}) • Pickup: ${match.verificationResult.handoffContact} (${match.verificationResult.pickupLocation})`
+          : 'Ownership verified and recovery notification sent.';
+        footer.appendChild(createEl('span', 'pair-meta', handoff));
+      } else {
+        footer.appendChild(
+          createEl(
+            'span',
+            'pair-meta',
+            `${match.verificationQuestions?.length || 3} non-leaking verification questions ready`,
+          ),
+        );
+        const btnLabel =
+          match.status === 'verification_failed'
+            ? 'Retry Ownership Verification'
+            : 'Start Ownership Verification';
+        const verifyBtn = createEl('button', 'btn btn-primary btn-small', btnLabel);
+        verifyBtn.type = 'button';
+        verifyBtn.setAttribute(
+          'aria-label',
+          `${btnLabel} for ${match.foundItem?.title || 'matched item'}`,
+        );
+        verifyBtn.addEventListener('click', (evt) => openVerifyModal(match, evt.currentTarget));
+        footer.appendChild(verifyBtn);
+      }
+
+      if (counterpart) {
+        const inspectOther = createEl(
+          'a',
+          'btn btn-secondary btn-small',
+          `Inspect ${counterpart.type === 'lost' ? 'Lost' : 'Found'} Item`,
+        );
+        inspectOther.href = buildRoutePath(counterpart.type, counterpart.id);
+        inspectOther.dataset.navRoute = counterpart.type;
+        inspectOther.dataset.navItemId = counterpart.id;
+        footer.appendChild(inspectOther);
+      }
+
+      card.appendChild(footer);
+      matchesCol.appendChild(card);
+    });
+  }
+
+  shell.appendChild(primaryCol);
+  shell.appendChild(matchesCol);
+  stageEl.appendChild(shell);
 }
 
 function renderMatches() {
@@ -168,19 +809,7 @@ function renderMatches() {
     confWrap.appendChild(bar);
     top.appendChild(confWrap);
 
-    let statusBadge;
-    if (match.status === 'verified') {
-      statusBadge = createEl(
-        'span',
-        'badge badge-recovered',
-        `Recovered (${match.verificationResult?.recoveryCode || 'Verified'})`,
-      );
-    } else if (match.status === 'verification_failed') {
-      statusBadge = createEl('span', 'badge badge-warn', 'Verification Retry Available');
-    } else {
-      statusBadge = createEl('span', 'badge badge-info', 'Ready for Ownership Check');
-    }
-    top.appendChild(statusBadge);
+    top.appendChild(buildMatchStatusBadge(match));
     card.appendChild(top);
 
     const pairGrid = createEl('div', 'match-pair-grid');
@@ -210,6 +839,14 @@ function renderMatches() {
           `${match.verificationQuestions?.length || 3} autonomous verification questions generated`,
         ),
       );
+      const actionsWrap = createEl('div', 'footer-actions-inline');
+      if (match.lostItem?.id) {
+        const compareLink = createEl('a', 'btn btn-secondary btn-small', 'Compare Side-by-Side');
+        compareLink.href = buildRoutePath('lost', match.lostItem.id);
+        compareLink.dataset.navRoute = 'lost';
+        compareLink.dataset.navItemId = match.lostItem.id;
+        actionsWrap.appendChild(compareLink);
+      }
       const verifyBtn = createEl(
         'button',
         'btn btn-primary btn-small',
@@ -221,7 +858,8 @@ function renderMatches() {
         `Verify ownership for ${match.foundItem?.title || 'matched item'}`,
       );
       verifyBtn.addEventListener('click', (evt) => openVerifyModal(match, evt.currentTarget));
-      footer.appendChild(verifyBtn);
+      actionsWrap.appendChild(verifyBtn);
+      footer.appendChild(actionsWrap);
     }
 
     card.appendChild(footer);
@@ -310,6 +948,19 @@ function renderItems() {
       createEl('p', 'item-meta', `Contact: ${item.maskedContact}`),
     );
 
+    const itemMatches = getMatchesForItem(item.id);
+    const compareBtn = createEl(
+      'a',
+      'btn btn-secondary btn-small item-compare-link',
+      itemMatches.length > 0
+        ? `Compare ${itemMatches.length} Match${itemMatches.length === 1 ? '' : 'es'} Side-by-Side →`
+        : `Inspect in ${item.type === 'lost' ? 'Lost' : 'Found'} Page →`,
+    );
+    compareBtn.href = buildRoutePath(item.type, item.id);
+    compareBtn.dataset.navRoute = item.type;
+    compareBtn.dataset.navItemId = item.id;
+    card.appendChild(compareBtn);
+
     els.itemsList.appendChild(card);
   }
 }
@@ -346,7 +997,7 @@ function openVerifyModal(match, triggerEl) {
   state.lastFocusedTrigger = triggerEl || null;
 
   els.verifyModalSubtitle.textContent = `${match.confidenceScore}% AI Match — Answer 3 verification questions to prove ownership.`;
-  els.verifyContext.textContent = `Claiming Found Item: "${match.foundItem?.title || 'Found Item'}" (matched against Lost report "${match.lostItem?.title || 'Lost Item'}"). Tip for demo testing: check the matching Lost item description on the board to answer as the owner.`;
+  els.verifyContext.textContent = `Claiming Found Item: "${match.foundItem?.title || 'Found Item'}" (matched against Lost report "${match.lostItem?.title || 'Lost Item'}"). Tip for demo testing: check the matching Lost item description to answer as the owner.`;
 
   els.verifyQuestionsContainer.replaceChildren();
   (match.verificationQuestions || []).forEach((question, index) => {
@@ -384,6 +1035,61 @@ function closeVerifyModal() {
     state.lastFocusedTrigger.focus();
   }
 }
+
+// Client-side SPA route delegation for links and stat buttons
+document.addEventListener('click', (event) => {
+  const trigger = event.target.closest('[data-nav-route]');
+  if (!trigger) return;
+
+  if (
+    trigger.tagName === 'A' &&
+    (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0)
+  ) {
+    return;
+  }
+
+  event.preventDefault();
+  const route = trigger.dataset.navRoute;
+  const itemId = trigger.dataset.navItemId || null;
+  navigateTo(route, { itemId });
+});
+
+window.addEventListener('popstate', () => {
+  const parsed = parseLocationRoute();
+  state.currentRoute = parsed.route;
+  if (parsed.route === 'lost' && parsed.itemId) {
+    state.selectedLostId = parsed.itemId;
+  } else if (parsed.route === 'found' && parsed.itemId) {
+    state.selectedFoundId = parsed.itemId;
+  }
+  applyRouteView();
+});
+
+els.btnReportLost.addEventListener('click', () => {
+  navigateTo('report', { reportType: 'lost' });
+});
+
+els.btnReportFound.addEventListener('click', () => {
+  navigateTo('report', { reportType: 'found' });
+});
+
+function bindDedicatedFilters(itemType, searchEl, categoryEl, statusEl) {
+  searchEl.addEventListener('input', () => {
+    state.itemFilterState[itemType].search = searchEl.value;
+    renderDedicatedView(itemType);
+  });
+  categoryEl.addEventListener('change', () => {
+    state.itemFilterState[itemType].category = categoryEl.value;
+    renderDedicatedView(itemType);
+  });
+  statusEl.addEventListener('change', () => {
+    state.itemFilterState[itemType].status = statusEl.value;
+    renderDedicatedView(itemType);
+  });
+}
+
+bindDedicatedFilters('lost', els.lostSearch, els.lostFilterCategory, els.lostFilterStatus);
+bindDedicatedFilters('found', els.foundSearch, els.foundFilterCategory, els.foundFilterStatus);
 
 els.imageInput.addEventListener('change', () => {
   const file = els.imageInput.files?.[0];
@@ -426,11 +1132,32 @@ els.reportForm.addEventListener('submit', async (event) => {
     });
 
     const matchCount = result.matchesFound?.length || 0;
-    showBanner(
-      els.formFeedback,
-      `${result.message} (${result.analysisMode}) — ${matchCount} potential match${matchCount === 1 ? '' : 'es'} detected.`,
-      'success',
+    const newItem = result.item;
+    if (newItem?.type === 'lost') {
+      state.selectedLostId = newItem.id;
+    } else if (newItem?.type === 'found') {
+      state.selectedFoundId = newItem.id;
+    }
+
+    els.formFeedback.replaceChildren();
+    els.formFeedback.className = 'feedback-banner success';
+    els.formFeedback.appendChild(
+      document.createTextNode(
+        `${result.message} (${result.analysisMode}) — ${matchCount} potential match${matchCount === 1 ? '' : 'es'} detected. `,
+      ),
     );
+    if (newItem?.id && (newItem.type === 'lost' || newItem.type === 'found')) {
+      const viewLink = createEl(
+        'a',
+        'feedback-inline-link',
+        `Inspect in ${newItem.type === 'lost' ? 'Lost' : 'Found'} Side-by-Side View →`,
+      );
+      viewLink.href = buildRoutePath(newItem.type, newItem.id);
+      viewLink.dataset.navRoute = newItem.type;
+      viewLink.dataset.navItemId = newItem.id;
+      els.formFeedback.appendChild(viewLink);
+    }
+    els.formFeedback.hidden = false;
 
     els.reportForm.reset();
     setDefaultTimestamp();
@@ -517,6 +1244,8 @@ els.resetDemoBtn.addEventListener('click', async () => {
   els.resetDemoBtn.disabled = true;
   try {
     await fetchJson('/api/demo/reset', { method: 'POST' });
+    state.selectedLostId = null;
+    state.selectedFoundId = null;
     await loadAllData();
     showBanner(
       els.formFeedback,
@@ -531,6 +1260,15 @@ els.resetDemoBtn.addEventListener('click', async () => {
 });
 
 // Initialize on load
+const initialLocation = parseLocationRoute();
+state.currentRoute = initialLocation.route;
+if (initialLocation.route === 'lost' && initialLocation.itemId) {
+  state.selectedLostId = initialLocation.itemId;
+} else if (initialLocation.route === 'found' && initialLocation.itemId) {
+  state.selectedFoundId = initialLocation.itemId;
+}
+
 setDefaultTimestamp();
+applyRouteView();
 loadHealth();
 loadAllData();

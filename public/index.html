@@ -37,33 +37,178 @@
     </div>
 
     <div class="container stats-bar" aria-label="Campus recovery summary statistics">
-      <div class="stat-card">
+      <button type="button" class="stat-card stat-card-btn" data-nav-route="lost" aria-label="View Lost Items page">
         <span class="stat-label">Lost Reports</span>
         <strong id="stat-lost" class="stat-value">0</strong>
-      </div>
-      <div class="stat-card">
+      </button>
+      <button type="button" class="stat-card stat-card-btn" data-nav-route="found" aria-label="View Found Items page">
         <span class="stat-label">Found Reports</span>
         <strong id="stat-found" class="stat-value">0</strong>
-      </div>
-      <div class="stat-card">
+      </button>
+      <button type="button" class="stat-card stat-card-btn" data-nav-route="matches" aria-label="View AI Matches">
         <span class="stat-label">AI Matches (&ge;50%)</span>
         <strong id="stat-matches" class="stat-value">0</strong>
-      </div>
-      <div class="stat-card">
+      </button>
+      <button type="button" class="stat-card stat-card-btn" data-nav-route="overview" aria-label="View Overview dashboard">
         <span class="stat-label">Items Recovered</span>
         <strong id="stat-recovered" class="stat-value">0</strong>
-      </div>
+      </button>
     </div>
 
-    <nav class="container main-nav" aria-label="Primary workspace sections">
-      <a href="#matches-section" class="nav-link">AI Detective Matches</a>
-      <a href="#report-section" class="nav-link">Report Lost / Found</a>
-      <a href="#items-section" class="nav-link">Campus Items Board</a>
-      <a href="#notifications-section" class="nav-link">Recovery Notifications</a>
+    <nav class="container main-nav" aria-label="Primary workspace pages">
+      <a href="/lost" class="nav-link" data-nav-route="lost">
+        Lost Items <span id="nav-lost-count" class="nav-count">0</span>
+      </a>
+      <a href="/found" class="nav-link" data-nav-route="found">
+        Found Items <span id="nav-found-count" class="nav-count">0</span>
+      </a>
+      <a href="/" class="nav-link" data-nav-route="overview">Overview &amp; Matches</a>
+      <a href="/report" class="nav-link" data-nav-route="report">Report Lost / Found</a>
+      <a href="/notifications" class="nav-link" data-nav-route="notifications">Recovery Notifications</a>
     </nav>
   </header>
 
-  <main id="main-content" class="container main-grid">
+  <main id="main-content" class="container app-shell">
+    <!-- Dedicated Lost Items View (Pakka Pakkana Comparison) -->
+    <section id="view-lost" class="dedicated-view" aria-labelledby="lost-view-heading" hidden>
+      <div class="panel view-toolbar-panel">
+        <div class="panel-header panel-header-inline">
+          <div>
+            <div class="view-title-row">
+              <span class="badge badge-lost">Lost Items Page</span>
+              <h2 id="lost-view-heading">Lost Items &amp; Best Matching Found Items</h2>
+            </div>
+            <p class="panel-desc">
+              Select a Lost Item to compare it side-by-side (pakka pakkana) with AI-matched Found Items and start ownership verification.
+            </p>
+          </div>
+          <div class="view-actions-row">
+            <button id="btn-report-lost" type="button" class="btn btn-primary btn-small">
+              + Report Lost Item
+            </button>
+            <a href="/found" class="btn btn-secondary btn-small" data-nav-route="found">
+              Switch to Found Items &rarr;
+            </a>
+          </div>
+        </div>
+
+        <div class="view-filters-bar">
+          <div class="search-field-wrap">
+            <label for="lost-search" class="sr-only">Search lost items</label>
+            <input
+              id="lost-search"
+              type="search"
+              placeholder="Search lost items by title, location, or description..."
+              autocomplete="off"
+            />
+          </div>
+          <div class="filters-row">
+            <label for="lost-filter-category" class="sr-only">Filter lost items by category</label>
+            <select id="lost-filter-category" aria-label="Filter lost items by category">
+              <option value="All">All Categories</option>
+              <option value="Electronics">Electronics</option>
+              <option value="ID Card">ID Card</option>
+              <option value="Wallet">Wallet</option>
+              <option value="Books">Books</option>
+              <option value="Accessories">Accessories</option>
+              <option value="Other">Other</option>
+            </select>
+            <label for="lost-filter-status" class="sr-only">Filter lost items by status</label>
+            <select id="lost-filter-status" aria-label="Filter lost items by status">
+              <option value="all">All Statuses</option>
+              <option value="open">Open Only</option>
+              <option value="recovered">Recovered Only</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <div class="dedicated-workspace">
+        <aside class="panel selector-panel" aria-label="Lost items list">
+          <div class="selector-panel-header">
+            <h3>Lost Reports (<span id="lost-list-count">0</span>)</h3>
+            <span class="pair-meta">Click any item to inspect</span>
+          </div>
+          <div id="lost-selector-list" class="selector-list" aria-live="polite"></div>
+        </aside>
+
+        <section id="lost-comparison-stage" class="comparison-stage" aria-label="Lost item side-by-side comparison">
+          <div class="empty-state">Select a Lost Item to compare matching Found Items side-by-side.</div>
+        </section>
+      </div>
+    </section>
+
+    <!-- Dedicated Found Items View (Pakka Pakkana Comparison) -->
+    <section id="view-found" class="dedicated-view" aria-labelledby="found-view-heading" hidden>
+      <div class="panel view-toolbar-panel">
+        <div class="panel-header panel-header-inline">
+          <div>
+            <div class="view-title-row">
+              <span class="badge badge-found">Found Items Page</span>
+              <h2 id="found-view-heading">Found Items &amp; Matching Lost Items</h2>
+            </div>
+            <p class="panel-desc">
+              Inspect any Found Item next to matching Lost Items (pakka pakkana). Found-item subtle details stay protected until ownership is verified.
+            </p>
+          </div>
+          <div class="view-actions-row">
+            <button id="btn-report-found" type="button" class="btn btn-primary btn-small">
+              + Report Found Item
+            </button>
+            <a href="/lost" class="btn btn-secondary btn-small" data-nav-route="lost">
+              Switch to Lost Items &rarr;
+            </a>
+          </div>
+        </div>
+
+        <div class="view-filters-bar">
+          <div class="search-field-wrap">
+            <label for="found-search" class="sr-only">Search found items</label>
+            <input
+              id="found-search"
+              type="search"
+              placeholder="Search found items by title, location, or summary..."
+              autocomplete="off"
+            />
+          </div>
+          <div class="filters-row">
+            <label for="found-filter-category" class="sr-only">Filter found items by category</label>
+            <select id="found-filter-category" aria-label="Filter found items by category">
+              <option value="All">All Categories</option>
+              <option value="Electronics">Electronics</option>
+              <option value="ID Card">ID Card</option>
+              <option value="Wallet">Wallet</option>
+              <option value="Books">Books</option>
+              <option value="Accessories">Accessories</option>
+              <option value="Other">Other</option>
+            </select>
+            <label for="found-filter-status" class="sr-only">Filter found items by status</label>
+            <select id="found-filter-status" aria-label="Filter found items by status">
+              <option value="all">All Statuses</option>
+              <option value="open">Open Only</option>
+              <option value="recovered">Recovered Only</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <div class="dedicated-workspace">
+        <aside class="panel selector-panel" aria-label="Found items list">
+          <div class="selector-panel-header">
+            <h3>Found Reports (<span id="found-list-count">0</span>)</h3>
+            <span class="pair-meta">Click any item to inspect</span>
+          </div>
+          <div id="found-selector-list" class="selector-list" aria-live="polite"></div>
+        </aside>
+
+        <section id="found-comparison-stage" class="comparison-stage" aria-label="Found item side-by-side comparison">
+          <div class="empty-state">Select a Found Item to compare matching Lost Items side-by-side.</div>
+        </section>
+      </div>
+    </section>
+
+    <!-- Overview Dashboard View -->
+    <div id="view-overview" class="main-grid">
     <!-- Left Column: Report Form -->
     <section id="report-section" class="panel report-panel" aria-labelledby="report-heading">
       <div class="panel-header">
@@ -256,6 +401,7 @@
         </div>
         <ul id="notifications-list" class="notifications-list" aria-live="polite"></ul>
       </section>
+    </div>
     </div>
   </main>
 
