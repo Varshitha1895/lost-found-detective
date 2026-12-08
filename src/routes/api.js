@@ -56,6 +56,31 @@ function handleImageUpload(req, res, next) {
   });
 }
 
+function extractValidatedUploadedImages(req) {
+  const uploadedFiles = [
+    ...(Array.isArray(req.files?.images) ? req.files.images : []),
+    ...(Array.isArray(req.files?.image) ? req.files.image : []),
+  ];
+  if (req.file) {
+    uploadedFiles.push(req.file);
+  }
+
+  if (uploadedFiles.length > MAX_IMAGES) {
+    return { error: `Maximum ${MAX_IMAGES} photos allowed per report.` };
+  }
+
+  const validatedImages = [];
+  for (const file of uploadedFiles) {
+    const imgCheck = validateImageFile(file);
+    if (!imgCheck.valid) {
+      return { error: imgCheck.error };
+    }
+    validatedImages.push(imgCheck);
+  }
+
+  return { images: validatedImages };
+}
+
 /**
  * Creates the REST API router for Lost & Found Detective.
  */
@@ -106,32 +131,14 @@ export function createApiRouter({ store, geminiService, detectiveService, emailS
         });
       }
 
-      const uploadedFiles = [
-        ...(Array.isArray(req.files?.images) ? req.files.images : []),
-        ...(Array.isArray(req.files?.image) ? req.files.image : []),
-      ];
-      if (req.file) {
-        uploadedFiles.push(req.file);
-      }
-
-      if (uploadedFiles.length > MAX_IMAGES) {
-        return res.status(400).json({
-          error: `Maximum ${MAX_IMAGES} photos allowed per report.`,
-        });
-      }
-
-      const validatedImages = [];
-      for (const file of uploadedFiles) {
-        const imgCheck = validateImageFile(file);
-        if (!imgCheck.valid) {
-          return res.status(400).json({ error: imgCheck.error });
-        }
-        validatedImages.push(imgCheck);
+      const imageResult = extractValidatedUploadedImages(req);
+      if (imageResult.error) {
+        return res.status(400).json({ error: imageResult.error });
       }
 
       const outcome = await detectiveService.reportItem(
         payloadCheck.data,
-        validatedImages,
+        imageResult.images,
       );
 
       return res.status(201).json({
@@ -143,6 +150,37 @@ export function createApiRouter({ store, geminiService, detectiveService, emailS
       return next(err);
     }
   });
+
+  const handleUpdateItem = async (req, res, next) => {
+    try {
+      const imageResult = extractValidatedUploadedImages(req);
+      if (imageResult.error) {
+        return res.status(400).json({ error: imageResult.error });
+      }
+
+      const outcome = await detectiveService.updateItem(
+        req.params.id,
+        req.body,
+        imageResult.images,
+      );
+      if (outcome.error) {
+        return res.status(outcome.status).json({
+          error: outcome.error,
+          errors: outcome.errors,
+        });
+      }
+
+      return res.status(200).json({
+        ...outcome.result,
+        stats: store.getStats(),
+      });
+    } catch (err) {
+      return next(err);
+    }
+  };
+
+  router.patch('/items/:id', handleImageUpload, handleUpdateItem);
+  router.put('/items/:id', handleImageUpload, handleUpdateItem);
 
   router.get('/items/:id', (req, res) => {
     const item = store.getItemById(req.params.id);

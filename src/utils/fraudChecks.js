@@ -298,7 +298,7 @@ export function assessItemIntegrity(item, { checkImageStub = false } = {}) {
 /**
  * Checks whether the same contact email is submitting duplicate or rapid-fire spam reports.
  */
-export function detectRepeatedSubmission(store, itemData) {
+export function detectRepeatedSubmission(store, itemData, { excludeItemId = null } = {}) {
   if (!store || !itemData?.contactEmail) return [];
   const email = itemData.contactEmail.toLowerCase();
   const titleNorm = String(itemData.title || '').trim().toLowerCase();
@@ -307,6 +307,7 @@ export function detectRepeatedSubmission(store, itemData) {
 
   const sameUserOpen = Array.from(store.items.values()).filter(
     (existing) =>
+      existing.id !== excludeItemId &&
       existing.status === 'open' &&
       existing.contactEmail?.toLowerCase() === email,
   );

@@ -113,6 +113,28 @@ export class DataStore {
     return item;
   }
 
+  updateItem(id, updates) {
+    const item = this.items.get(id);
+    if (!item) return null;
+    Object.assign(item, updates, {
+      id: item.id,
+      type: item.type,
+      updatedAt: new Date().toISOString(),
+    });
+    return item;
+  }
+
+  removeUnverifiedMatchesForItem(itemId) {
+    for (const [matchId, match] of this.matches.entries()) {
+      if (
+        (match.lostItemId === itemId || match.foundItemId === itemId) &&
+        match.status !== 'verified'
+      ) {
+        this.matches.delete(matchId);
+      }
+    }
+  }
+
   upsertMatch(matchData) {
     const existing = Array.from(this.matches.values()).find(
       (m) =>
@@ -223,6 +245,7 @@ export class DataStore {
       attributes: item.attributes,
       status: item.status,
       createdAt: item.createdAt,
+      updatedAt: item.updatedAt || null,
     };
   }
 

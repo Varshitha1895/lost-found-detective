@@ -71,6 +71,17 @@
   </header>
 
   <main id="main-content" class="container app-shell">
+    <div id="api-retry-banner" class="retry-banner" role="alert" aria-live="polite" hidden>
+      <div class="retry-banner-text">
+        <strong>Connection Interrupted:</strong>
+        <span id="api-retry-message">Unable to reach the recovery service right now.</span>
+      </div>
+      <div class="retry-banner-actions">
+        <button id="api-retry-btn" type="button" class="btn btn-primary btn-small">Retry</button>
+        <button id="api-retry-dismiss-btn" type="button" class="btn btn-secondary btn-small">Dismiss</button>
+      </div>
+    </div>
+
     <!-- Dedicated Lost Items View (Pakka Pakkana Comparison) -->
     <section id="view-lost" class="dedicated-view" aria-labelledby="lost-view-heading" hidden>
       <div class="panel view-toolbar-panel">
@@ -215,9 +226,9 @@
     <section id="report-section" class="panel report-panel" aria-labelledby="report-heading">
       <div class="panel-header">
         <h2 id="report-heading">Report a Lost or Found Item</h2>
-        <p class="panel-desc">
-          Submit item details and an optional photo. Gemini 2.5 Flash extracts visual &amp; semantic clues and checks for matches automatically.
-        </p>
+      <p class="panel-desc">
+        Submit item details and optional photos (no photo required). The detective extracts visual &amp; semantic clues and checks for matches automatically.
+      </p>
       </div>
 
       <form id="report-form" class="report-form" novalidate>
@@ -690,6 +701,114 @@
         <div class="modal-actions">
           <button id="cancel-meetup-btn" type="button" class="btn btn-secondary">Close</button>
           <button id="save-meetup-btn" type="submit" class="btn btn-primary">Confirm Meetup Spot</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Edit Submitted Report Modal -->
+  <div
+    id="edit-item-modal"
+    class="modal-backdrop"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="edit-modal-title"
+    hidden
+  >
+    <div class="modal-card modal-card-wide">
+      <div class="modal-header">
+        <div>
+          <h2 id="edit-modal-title">Edit Submitted Report</h2>
+          <p id="edit-modal-subtitle" class="modal-subtitle">
+            Update details, map pin, contact/masked ID, or optional photos before recovery handoff.
+          </p>
+        </div>
+        <button
+          id="close-edit-btn"
+          type="button"
+          class="btn btn-secondary btn-small"
+          aria-label="Close edit report dialog"
+        >
+          Close
+        </button>
+      </div>
+
+      <form id="edit-item-form" class="verify-form" novalidate>
+        <div class="form-row-2">
+          <div class="form-field">
+            <label for="edit-item-title">Item Title <span class="required-mark" aria-hidden="true">*</span></label>
+            <input id="edit-item-title" name="title" type="text" required minlength="3" maxlength="120" />
+          </div>
+          <div class="form-field">
+            <label for="edit-item-category">Category <span class="required-mark" aria-hidden="true">*</span></label>
+            <select id="edit-item-category" name="category" required>
+              <option value="Electronics">Electronics</option>
+              <option value="ID Card">ID Card</option>
+              <option value="Wallet">Wallet</option>
+              <option value="Books">Books</option>
+              <option value="Accessories">Accessories</option>
+              <option value="Other">Other</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-field">
+            <label for="edit-item-location">Location <span class="required-mark" aria-hidden="true">*</span></label>
+            <input id="edit-item-location" name="location" type="text" required minlength="2" maxlength="150" />
+          </div>
+          <div class="form-field">
+            <label for="edit-item-timestamp">Date &amp; Time <span class="required-mark" aria-hidden="true">*</span></label>
+            <input id="edit-item-timestamp" name="timestamp" type="datetime-local" required />
+          </div>
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-field">
+            <label for="edit-item-latitude">Map Latitude (Optional)</label>
+            <input id="edit-item-latitude" name="latitude" type="number" step="any" min="-90" max="90" placeholder="Leave blank to clear pin" />
+          </div>
+          <div class="form-field">
+            <label for="edit-item-longitude">Map Longitude (Optional)</label>
+            <input id="edit-item-longitude" name="longitude" type="number" step="any" min="-180" max="180" placeholder="Leave blank to clear pin" />
+          </div>
+        </div>
+
+        <div class="form-field">
+          <label for="edit-item-description">Detailed Description <span class="required-mark" aria-hidden="true">*</span></label>
+          <textarea id="edit-item-description" name="description" rows="3" required minlength="10" maxlength="1500"></textarea>
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-field">
+            <label for="edit-item-email">Contact Email (Optional Update)</label>
+            <input id="edit-item-email" name="contactEmail" type="email" maxlength="254" placeholder="Leave blank to keep existing email" />
+          </div>
+          <div class="form-field">
+            <label for="edit-item-phone">Contact Phone (Optional Update)</label>
+            <input id="edit-item-phone" name="contactPhone" type="tel" maxlength="32" placeholder="Leave blank to keep existing" />
+          </div>
+        </div>
+
+        <div class="form-field">
+          <label for="edit-item-verification-id">Safety / Masked ID (Optional Update)</label>
+          <input id="edit-item-verification-id" name="verificationId" type="text" maxlength="32" autocomplete="off" placeholder="Leave blank to keep existing masked ID" />
+        </div>
+
+        <div class="form-field">
+          <div class="photo-label-row">
+            <label for="edit-item-images">Optional Photos (0–3 JPEG/PNG)</label>
+            <span id="edit-photo-count-label" class="photo-count-pill">0 / 3 photos</span>
+          </div>
+          <input id="edit-item-images" name="images" type="file" accept="image/jpeg,image/png" multiple />
+          <div id="edit-photo-preview-grid" class="photo-preview-grid"></div>
+        </div>
+
+        <div id="edit-item-feedback" class="feedback-banner" role="status" aria-live="polite" hidden></div>
+
+        <div class="modal-actions">
+          <button id="cancel-edit-btn" type="button" class="btn btn-secondary">Cancel</button>
+          <button id="save-edit-btn" type="submit" class="btn btn-primary">Save Report Changes</button>
         </div>
       </form>
     </div>

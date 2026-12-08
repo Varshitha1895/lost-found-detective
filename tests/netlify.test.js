@@ -64,6 +64,21 @@ test('Netlify Function handler routes /api and /.netlify/functions/api requests 
   assert.equal(postJson.item.flagged, false);
   assert.equal(postJson.item.imageDataUrls.length, 1);
   assert.equal(postJson.item.maskedPhone, '+***-***-8000');
+
+  // PATCH update works through Netlify Function handler too
+  const patchRes = await handler({
+    httpMethod: 'PATCH',
+    path: `/.netlify/functions/api/items/${postJson.item.id}`,
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      title: 'Grey Lenovo ThinkPad X1',
+      location: 'Engineering Hall',
+    }),
+  });
+  assert.equal(patchRes.statusCode, 200);
+  const patchJson = JSON.parse(patchRes.body);
+  assert.equal(patchJson.item.title, 'Grey Lenovo ThinkPad X1');
+  assert.equal(patchJson.item.imageDataUrls.length, 1);
 });
 
 test('DataStore exportState and importState preserve items, matches, and notifications across serverless invocations', () => {

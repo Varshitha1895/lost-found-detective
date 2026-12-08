@@ -23,6 +23,9 @@ const state = {
   reportMap: null,
   meetupMap: null,
   selectedPhotos: [],
+  activeEditItemId: null,
+  editPhotos: [],
+  lastFailedRetryAction: null,
   cameraStream: null,
   itemFilterState: {
     lost: { search: '', category: 'All', status: 'all' },
@@ -122,6 +125,30 @@ const els = {
   saveMeetupBtn: document.getElementById('save-meetup-btn'),
   closeMeetupBtn: document.getElementById('close-meetup-btn'),
   cancelMeetupBtn: document.getElementById('cancel-meetup-btn'),
+  apiRetryBanner: document.getElementById('api-retry-banner'),
+  apiRetryMessage: document.getElementById('api-retry-message'),
+  apiRetryBtn: document.getElementById('api-retry-btn'),
+  apiRetryDismissBtn: document.getElementById('api-retry-dismiss-btn'),
+  editItemModal: document.getElementById('edit-item-modal'),
+  editModalSubtitle: document.getElementById('edit-modal-subtitle'),
+  editItemForm: document.getElementById('edit-item-form'),
+  editItemTitle: document.getElementById('edit-item-title'),
+  editItemCategory: document.getElementById('edit-item-category'),
+  editItemLocation: document.getElementById('edit-item-location'),
+  editItemTimestamp: document.getElementById('edit-item-timestamp'),
+  editItemLatitude: document.getElementById('edit-item-latitude'),
+  editItemLongitude: document.getElementById('edit-item-longitude'),
+  editItemDescription: document.getElementById('edit-item-description'),
+  editItemEmail: document.getElementById('edit-item-email'),
+  editItemPhone: document.getElementById('edit-item-phone'),
+  editItemVerificationId: document.getElementById('edit-item-verification-id'),
+  editItemImages: document.getElementById('edit-item-images'),
+  editPhotoCountLabel: document.getElementById('edit-photo-count-label'),
+  editPhotoPreviewGrid: document.getElementById('edit-photo-preview-grid'),
+  editItemFeedback: document.getElementById('edit-item-feedback'),
+  saveEditBtn: document.getElementById('save-edit-btn'),
+  closeEditBtn: document.getElementById('close-edit-btn'),
+  cancelEditBtn: document.getElementById('cancel-edit-btn'),
 };
 
 function setDefaultTimestamp() {
@@ -221,25 +248,76 @@ function updateStats(stats) {
   if (els.navFoundCount) els.navFoundCount.textContent = String(foundCount);
 }
 
+function showRetryBanner(message, retryFn = null) {
+  if (!els.apiRetryBanner || !els.apiRetryMessage) return;
+  els.apiRetryMessage.textContent = message;
+  state.lastFailedRetryAction = typeof retryFn === 'function' ? retryFn : null;
+  if (els.apiRetryBtn) {
+    els.apiRetryBtn.hidden = !state.lastFailedRetryAction;
+  }
+  els.apiRetryBanner.hidden = false;
+}
+
+function hideRetryBanner() {
+  if (!els.apiRetryBanner) return;
+  els.apiRetryBanner.hidden = true;
+  state.lastFailedRetryAction = null;
+}
+
 async function fetchJson(url, options = {}) {
-  try {
-    const res = await fetch(url, options);
-    const contentType = res.headers.get('content-type') || '';
-    const data = contentType.includes('application/json')
-      ? await res.json().catch(() => ({}))
-      : {};
-    if ((res.status === 404 || res.status === 502 || res.status === 503) && url.startsWith('/api/')) {
-      return handleLocalFallback(url, options);
+  const method = String(options.method || 'GET').toUpperCase();
+  const maxAttempts = method === 'GET' ? 2 : 1;
+  const TIMEOUT_MS = 20000;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    const controller = new AbortController();
+    const timerId = setTimeout(() => controller.abort(), TIMEOUT_MS);
+    try {
+      const res = await fetch(url, { ...options, signal: controller.signal });
+      clearTimeout(timerId);
+      const contentType = res.headers.get('content-type') || '';
+      const data = contentType.includes('application/json')
+        ? await res.json().catch(() => ({}))
+        : {};
+
+      if (res.status === 404 && url.startsWith('/api/')) {
+        hideRetryBanner();
+        return handleLocalFallback(url, options);
+      }
+
+      if (res.status === 502 || res.status === 503 || res.status === 504) {
+        if (attempt < maxAttempts) {
+          await new Promise((r) => setTimeout(r, 450));
+          continue;
+        }
+        const retryMsg = `Server temporarily unavailable (${res.status}). Your form data is safe — please click Retry.`;
+        showRetryBanner(retryMsg, () => fetchJson(url, options));
+        throw new Error(retryMsg);
+      }
+
+      if (!res.ok) {
+        throw new Error(data.error || `Request failed (${res.status})`);
+      }
+
+      hideRetryBanner();
+      return data;
+    } catch (err) {
+      clearTimeout(timerId);
+      const isTimeout = err?.name === 'AbortError';
+      const isNetworkError = err?.name === 'TypeError' || isTimeout;
+      if (isNetworkError && attempt < maxAttempts) {
+        await new Promise((r) => setTimeout(r, 450));
+        continue;
+      }
+      if (isNetworkError) {
+        const msg = isTimeout
+          ? 'Request timed out while waiting for the server. Please check your connection and click Retry.'
+          : 'Network error — could not reach the server. Please check your connection and click Retry.';
+        showRetryBanner(msg, () => fetchJson(url, options));
+        throw new Error(msg);
+      }
+      throw err;
     }
-    if (!res.ok) {
-      throw new Error(data.error || `Request failed (${res.status})`);
-    }
-    return data;
-  } catch (err) {
-    if (url.startsWith('/api/') && err?.name === 'TypeError') {
-      return handleLocalFallback(url, options);
-    }
-    throw err;
   }
 }
 
@@ -399,6 +477,7 @@ async function selectDedicatedItem(itemType, itemId) {
 
 async function rematchItem(itemId, itemType, triggerBtn) {
   state.rematchingItemId = itemId;
+  const originalLabel = triggerBtn ? triggerBtn.textContent : '';
   if (triggerBtn) {
     triggerBtn.disabled = true;
     triggerBtn.textContent = 'Scanning AI Matches...';
@@ -413,8 +492,13 @@ async function rematchItem(itemId, itemType, triggerBtn) {
     }
   } catch (err) {
     showBanner(els.formFeedback, err.message, 'error');
+    showToast('Scan Failed', err.message, 'error');
   } finally {
     state.rematchingItemId = null;
+    if (triggerBtn) {
+      triggerBtn.disabled = false;
+      triggerBtn.textContent = originalLabel || 'Re-scan AI Matches';
+    }
   }
 }
 
@@ -446,29 +530,38 @@ async function loadAllData() {
   if (typeFilter !== 'all') itemQuery.set('type', typeFilter);
   if (catFilter !== 'All') itemQuery.set('category', catFilter);
 
-  const [allItemsRes, filteredItemsRes, matchesRes, notifRes] = await Promise.all([
-    fetchJson('/api/items'),
-    itemQuery.toString()
-      ? fetchJson(`/api/items?${itemQuery.toString()}`)
-      : Promise.resolve(null),
-    fetchJson('/api/matches?minScore=50'),
-    fetchJson('/api/notifications'),
-  ]);
+  try {
+    const [allItemsRes, filteredItemsRes, matchesRes, notifRes] = await Promise.all([
+      fetchJson('/api/items'),
+      itemQuery.toString()
+        ? fetchJson(`/api/items?${itemQuery.toString()}`)
+        : Promise.resolve(null),
+      fetchJson('/api/matches?minScore=50'),
+      fetchJson('/api/notifications'),
+    ]);
 
-  state.allItems = allItemsRes.items || [];
-  state.items = filteredItemsRes ? filteredItemsRes.items || [] : state.allItems;
-  state.matches = matchesRes.matches || [];
-  state.notifications = notifRes.notifications || [];
+    state.allItems = allItemsRes.items || [];
+    state.items = filteredItemsRes ? filteredItemsRes.items || [] : state.allItems;
+    state.matches = matchesRes.matches || [];
+    state.notifications = notifRes.notifications || [];
 
-  updateStats(matchesRes.stats || allItemsRes.stats);
-  renderMatches();
-  renderItems();
-  renderNotifications();
+    updateStats(matchesRes.stats || allItemsRes.stats);
+    renderMatches();
+    renderItems();
+    renderNotifications();
 
-  if (state.currentRoute === 'lost') {
-    renderDedicatedView('lost');
-  } else if (state.currentRoute === 'found') {
-    renderDedicatedView('found');
+    if (state.currentRoute === 'lost') {
+      renderDedicatedView('lost');
+    } else if (state.currentRoute === 'found') {
+      renderDedicatedView('found');
+    }
+    return true;
+  } catch (err) {
+    showRetryBanner(
+      err?.message || 'Unable to load latest reports right now. Please click Retry.',
+      loadAllData,
+    );
+    return false;
   }
 }
 
@@ -772,6 +865,12 @@ function renderPakkaPakkanaStage(stageEl, selectedItem) {
   primaryCol.appendChild(descWrap);
 
   const primaryActions = createEl('div', 'pakka-primary-actions');
+  if (selectedItem.status !== 'recovered') {
+    const editBtn = createEl('button', 'btn btn-secondary btn-small', 'Edit Report');
+    editBtn.type = 'button';
+    editBtn.addEventListener('click', (evt) => openEditModal(selectedItem, evt.currentTarget));
+    primaryActions.appendChild(editBtn);
+  }
   const rematchBtn = createEl('button', 'btn btn-secondary btn-small', 'Re-scan AI Matches');
   rematchBtn.type = 'button';
   rematchBtn.disabled = state.rematchingItemId === selectedItem.id;
@@ -1263,6 +1362,13 @@ function renderItems() {
       : `Contact: ${item.maskedContact}`;
     card.appendChild(createEl('p', 'item-meta', contactText));
 
+    const itemActions = createEl('div', 'footer-actions-inline item-card-actions');
+    if (item.status !== 'recovered') {
+      const editCardBtn = createEl('button', 'btn btn-secondary btn-small', 'Edit Report');
+      editCardBtn.type = 'button';
+      editCardBtn.addEventListener('click', (evt) => openEditModal(item, evt.currentTarget));
+      itemActions.appendChild(editCardBtn);
+    }
     const itemMatches = getMatchesForItem(item.id);
     const compareBtn = createEl(
       'a',
@@ -1274,7 +1380,8 @@ function renderItems() {
     compareBtn.href = buildRoutePath(item.type, item.id);
     compareBtn.dataset.navRoute = item.type;
     compareBtn.dataset.navItemId = item.id;
-    card.appendChild(compareBtn);
+    itemActions.appendChild(compareBtn);
+    card.appendChild(itemActions);
 
     els.itemsList.appendChild(card);
   }
@@ -2284,13 +2391,226 @@ els.meetupModal.addEventListener('click', (event) => {
 
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') {
-    if (!els.meetupModal.hidden) {
+    if (els.editItemModal && !els.editItemModal.hidden) {
+      closeEditModal();
+    } else if (!els.meetupModal.hidden) {
       closeMeetupModal();
     } else if (!els.verifyModal.hidden) {
       closeVerifyModal();
     }
   }
 });
+
+function toLocalDateTimeValue(iso) {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  const offsetMs = date.getTimezoneOffset() * 60000;
+  return new Date(date.getTime() - offsetMs).toISOString().slice(0, 16);
+}
+
+function renderEditPhotoGrid() {
+  if (!els.editPhotoPreviewGrid) return;
+  if (els.editPhotoCountLabel) {
+    els.editPhotoCountLabel.textContent = `${state.editPhotos.length} / ${MAX_SELECTED_PHOTOS} photos`;
+  }
+  els.editPhotoPreviewGrid.replaceChildren();
+
+  state.editPhotos.forEach((entry, index) => {
+    const card = createEl('div', 'photo-thumb-card');
+    const img = createEl('img', 'photo-thumb-img');
+    img.src = entry.dataUrl;
+    img.alt = `Report photo ${index + 1}`;
+    card.appendChild(img);
+
+    const meta = createEl('div', 'photo-thumb-meta');
+    meta.appendChild(
+      createEl(
+        'span',
+        'photo-thumb-label',
+        entry.type === 'existing' ? `Saved #${index + 1}` : `New #${index + 1}`,
+      ),
+    );
+    card.appendChild(meta);
+
+    const actions = createEl('div', 'photo-thumb-actions');
+    const removeBtn = createEl('button', 'btn btn-secondary btn-xs', 'Remove');
+    removeBtn.type = 'button';
+    removeBtn.addEventListener('click', () => {
+      state.editPhotos.splice(index, 1);
+      renderEditPhotoGrid();
+    });
+    actions.appendChild(removeBtn);
+    card.appendChild(actions);
+    els.editPhotoPreviewGrid.appendChild(card);
+  });
+}
+
+function openEditModal(item, triggerEl) {
+  if (!item || !els.editItemModal) return;
+  state.activeEditItemId = item.id;
+  state.lastFocusedTrigger = triggerEl || null;
+  state.editPhotos = getItemImages(item).map((url) => ({
+    type: 'existing',
+    dataUrl: url,
+  }));
+
+  if (els.editModalSubtitle) {
+    els.editModalSubtitle.textContent = `Editing ${item.type.toUpperCase()} report "${item.title}" before recovery handoff.`;
+  }
+  els.editItemTitle.value = item.title || '';
+  els.editItemCategory.value = item.category || 'Other';
+  els.editItemLocation.value = item.location || '';
+  els.editItemTimestamp.value = toLocalDateTimeValue(item.timestamp);
+  els.editItemLatitude.value = item.coordinates?.latitude ?? '';
+  els.editItemLongitude.value = item.coordinates?.longitude ?? '';
+  els.editItemDescription.value = item.description || '';
+  els.editItemEmail.value = '';
+  els.editItemEmail.placeholder = `Leave blank to keep ${item.maskedContact || 'existing email'}`;
+  els.editItemPhone.value = '';
+  els.editItemPhone.placeholder = item.maskedPhone
+    ? `Leave blank to keep ${item.maskedPhone}`
+    : 'Optional phone number';
+  els.editItemVerificationId.value = '';
+  els.editItemVerificationId.placeholder = item.maskedVerificationId
+    ? `Leave blank to keep ${item.maskedVerificationId}`
+    : 'Optional masked Aadhar / Campus ID';
+  if (els.editItemImages) els.editItemImages.value = '';
+
+  hideBanner(els.editItemFeedback);
+  renderEditPhotoGrid();
+  els.editItemModal.hidden = false;
+  els.editItemTitle?.focus();
+}
+
+function closeEditModal() {
+  if (!els.editItemModal) return;
+  els.editItemModal.hidden = true;
+  state.activeEditItemId = null;
+  state.editPhotos = [];
+  if (state.lastFocusedTrigger && typeof state.lastFocusedTrigger.focus === 'function') {
+    state.lastFocusedTrigger.focus();
+  }
+}
+
+els.editItemImages?.addEventListener('change', async () => {
+  const files = Array.from(els.editItemImages.files || []);
+  for (const file of files) {
+    if (state.editPhotos.length >= MAX_SELECTED_PHOTOS) {
+      showToast(
+        'Photo limit (3)',
+        `Maximum ${MAX_SELECTED_PHOTOS} photos can be kept on a report.`,
+        'warning',
+      );
+      break;
+    }
+    try {
+      const dataUrl = await readFileAsDataUrl(file);
+      state.editPhotos.push({ type: 'new', file, dataUrl });
+    } catch {
+      // ignore unreadable file preview
+    }
+  }
+  els.editItemImages.value = '';
+  renderEditPhotoGrid();
+});
+
+els.editItemForm?.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (!state.activeEditItemId) return;
+  hideBanner(els.editItemFeedback);
+
+  const phoneVal = els.editItemPhone.value.trim();
+  if (phoneVal) {
+    const digits = phoneVal.replace(/\D/g, '');
+    if (!/^\+?[0-9\s\-()]+$/.test(phoneVal) || digits.length < 7 || digits.length > 15) {
+      showBanner(els.editItemFeedback, 'Please enter a valid phone number (7 to 15 digits).', 'error');
+      return;
+    }
+  }
+
+  const formData = new FormData();
+  formData.set('title', els.editItemTitle.value.trim());
+  formData.set('category', els.editItemCategory.value);
+  formData.set('location', els.editItemLocation.value.trim());
+  formData.set('description', els.editItemDescription.value.trim());
+  const rawTs = els.editItemTimestamp.value;
+  if (rawTs) {
+    formData.set('timestamp', new Date(rawTs).toISOString());
+  }
+
+  const latVal = els.editItemLatitude.value.trim();
+  const lonVal = els.editItemLongitude.value.trim();
+  if (latVal === '' && lonVal === '') {
+    formData.set('clearCoordinates', 'true');
+  } else {
+    formData.set('latitude', latVal);
+    formData.set('longitude', lonVal);
+  }
+
+  const emailVal = els.editItemEmail.value.trim();
+  if (emailVal) formData.set('contactEmail', emailVal);
+  if (phoneVal) formData.set('contactPhone', phoneVal);
+  const verifVal = els.editItemVerificationId.value.trim();
+  if (verifVal) formData.set('verificationId', verifVal);
+
+  const retainedUrls = state.editPhotos
+    .filter((p) => p.type === 'existing')
+    .map((p) => p.dataUrl);
+  formData.set('retainImageDataUrls', JSON.stringify(retainedUrls));
+  for (const entry of state.editPhotos.filter((p) => p.type === 'new')) {
+    const optimized = await optimizeImageForUpload(entry.file);
+    formData.append('images', optimized);
+  }
+
+  els.saveEditBtn.disabled = true;
+  els.saveEditBtn.textContent = 'Saving Changes...';
+
+  try {
+    const res = await fetchJson(`/api/items/${encodeURIComponent(state.activeEditItemId)}`, {
+      method: 'PATCH',
+      body: formData,
+    });
+    showToast(
+      'Report Updated',
+      `${res.item?.title || 'Report'} saved • ${res.matchesFound?.length || 0} active match(es).`,
+      res.item?.flagged ? 'warning' : 'success',
+    );
+    closeEditModal();
+    await loadAllData();
+  } catch (err) {
+    showBanner(els.editItemFeedback, err.message, 'error');
+    showToast('Update Failed', err.message, 'error');
+  } finally {
+    els.saveEditBtn.disabled = false;
+    els.saveEditBtn.textContent = 'Save Report Changes';
+  }
+});
+
+els.closeEditBtn?.addEventListener('click', closeEditModal);
+els.cancelEditBtn?.addEventListener('click', closeEditModal);
+els.editItemModal?.addEventListener('click', (event) => {
+  if (event.target === els.editItemModal) {
+    closeEditModal();
+  }
+});
+
+els.apiRetryBtn?.addEventListener('click', async () => {
+  const retryFn = state.lastFailedRetryAction || loadAllData;
+  els.apiRetryBtn.disabled = true;
+  els.apiRetryBtn.textContent = 'Retrying...';
+  try {
+    await retryFn();
+    hideRetryBanner();
+    showToast('Connected', 'Latest recovery data refreshed.', 'success');
+  } catch (err) {
+    showRetryBanner(err?.message || 'Retry failed. Please try again.', retryFn);
+  } finally {
+    els.apiRetryBtn.disabled = false;
+    els.apiRetryBtn.textContent = 'Retry';
+  }
+});
+
+els.apiRetryDismissBtn?.addEventListener('click', hideRetryBanner);
 
 els.filterType.addEventListener('change', loadAllData);
 els.filterCategory.addEventListener('change', loadAllData);

@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
-import { MATCH_CONFIDENCE_THRESHOLD } from '../config.js';
+import { MATCH_CONFIDENCE_THRESHOLD, MAX_IMAGES } from '../config.js';
 import { detectRepeatedSubmission } from '../utils/fraudChecks.js';
+import { validateItemPayload } from '../utils/validation.js';
 import { EmailService } from './emailService.js';
 
 /**
@@ -93,6 +94,201 @@ export class DetectiveService {
       emailStatus: reportEmail.status,
       emailMode: this.email.getMode(),
       emailAlerts,
+    };
+  }
+
+  /**
+   * Updates an open item report before verification/recovery handoff,
+   * re-runs integrity checks and rematching, and notifies the reporter.
+   */
+  async updateItem(itemId, rawBody = {}, newValidatedImages = []) {
+    const existing = this.store.getItemById(itemId);
+    if (!existing) {
+      return { status: 404, error: 'Item not found.' };
+    }
+
+    const existingMatches = Array.from(this.store.matches.values()).filter(
+      (m) => m.lostItemId === itemId || m.foundItemId === itemId,
+    );
+    if (
+      existing.status === 'recovered' ||
+      existingMatches.some((m) => m.status === 'verified')
+    ) {
+      return {
+        status: 409,
+        error: 'Cannot edit a report after ownership verification and recovery handoff.',
+      };
+    }
+
+    const raw = rawBody && typeof rawBody === 'object' ? rawBody : {};
+    const hasLat = Object.prototype.hasOwnProperty.call(raw, 'latitude');
+    const hasLon = Object.prototype.hasOwnProperty.call(raw, 'longitude');
+    const clearCoords =
+      raw.clearCoordinates === true || raw.clearCoordinates === 'true';
+
+    let nextLat = existing.coordinates?.latitude ?? '';
+    let nextLon = existing.coordinates?.longitude ?? '';
+    if (clearCoords || (hasLat && String(raw.latitude ?? '').trim() === '')) {
+      nextLat = '';
+      nextLon = '';
+    } else if (hasLat || hasLon) {
+      nextLat = raw.latitude;
+      nextLon = raw.longitude;
+    }
+
+    const mergedRaw = {
+      type: existing.type,
+      title: raw.title ?? existing.title,
+      category: raw.category ?? existing.category,
+      description: raw.description ?? existing.description,
+      location: raw.location ?? existing.location,
+      timestamp: raw.timestamp ?? existing.timestamp,
+      contactEmail: raw.contactEmail ?? existing.contactEmail,
+      contactPhone: Object.prototype.hasOwnProperty.call(raw, 'contactPhone')
+        ? raw.contactPhone
+        : existing.contactPhone || '',
+      latitude: nextLat,
+      longitude: nextLon,
+      verificationId: raw.verificationId || '',
+    };
+
+    const payloadCheck = validateItemPayload(mergedRaw);
+    if (!payloadCheck.valid) {
+      return {
+        status: 400,
+        error: payloadCheck.errors[0],
+        errors: payloadCheck.errors,
+      };
+    }
+
+    const clearVerificationId =
+      raw.clearVerificationId === true || raw.clearVerificationId === 'true';
+    const nextMaskedVerificationId = raw.verificationId
+      ? payloadCheck.data.maskedVerificationId
+      : clearVerificationId
+        ? null
+        : existing.maskedVerificationId || null;
+
+    const existingImages =
+      Array.isArray(existing.images) && existing.images.length > 0
+        ? existing.images
+        : existing.imageDataUrl
+          ? [
+              {
+                dataUrl: existing.imageDataUrl,
+                mimeType: existing.imageMimeType || 'image/jpeg',
+                base64: existing.imageBase64 || null,
+                fileName: 'existing_photo.jpg',
+              },
+            ]
+          : [];
+
+    const clearPhotos = raw.clearPhotos === true || raw.clearPhotos === 'true';
+    const appendPhotos = raw.appendPhotos === true || raw.appendPhotos === 'true';
+    let retainedList = null;
+    if (typeof raw.retainImageDataUrls === 'string') {
+      try {
+        const parsed = JSON.parse(raw.retainImageDataUrls);
+        if (Array.isArray(parsed)) retainedList = parsed;
+      } catch {
+        return { status: 400, error: 'Invalid retainImageDataUrls format.' };
+      }
+    } else if (Array.isArray(raw.retainImageDataUrls)) {
+      retainedList = raw.retainImageDataUrls;
+    }
+
+    let finalImages = existingImages;
+    if (clearPhotos) {
+      finalImages = [...newValidatedImages];
+    } else if (retainedList !== null) {
+      const kept = retainedList
+        .map((url) => existingImages.find((img) => img.dataUrl === url))
+        .filter(Boolean);
+      finalImages = [...kept, ...newValidatedImages];
+    } else if (newValidatedImages.length > 0) {
+      finalImages = appendPhotos
+        ? [...existingImages, ...newValidatedImages]
+        : [...newValidatedImages];
+    }
+
+    if (finalImages.length > MAX_IMAGES) {
+      return {
+        status: 400,
+        error: `Maximum ${MAX_IMAGES} photos allowed per report.`,
+      };
+    }
+
+    const primaryImage = finalImages[0] || null;
+    const analysisInput = {
+      ...payloadCheck.data,
+      images: finalImages,
+      imageBase64: primaryImage?.base64 || null,
+      imageMimeType: primaryImage?.mimeType || null,
+    };
+
+    const analysis = await this.gemini.analyzeItem(analysisInput);
+    const repeatReasons = detectRepeatedSubmission(this.store, payloadCheck.data, {
+      excludeItemId: itemId,
+    });
+    const allFlagReasons = [
+      ...new Set([...(analysis.flagReasons || []), ...repeatReasons]),
+    ];
+    const isFlagged = Boolean(analysis.flagged || allFlagReasons.length > 0);
+
+    const updatedItem = this.store.updateItem(itemId, {
+      ...payloadCheck.data,
+      maskedVerificationId: nextMaskedVerificationId,
+      images: finalImages.map((img) => ({
+        dataUrl: img.dataUrl,
+        mimeType: img.mimeType,
+        base64: img.base64,
+        fileName: img.fileName || '',
+      })),
+      imageDataUrl: primaryImage?.dataUrl || null,
+      imageMimeType: primaryImage?.mimeType || null,
+      imageBase64: primaryImage?.base64 || null,
+      flagged: isFlagged,
+      flagReasons: allFlagReasons,
+      attributes: analysis.attributes,
+      publicSummary: analysis.publicSummary,
+    });
+
+    this.store.removeUnverifiedMatchesForItem(itemId);
+    const newMatches = await this.matchItemAgainstStore(updatedItem);
+
+    const updateEmail = await this.email.sendItemUpdatedConfirmation(updatedItem, {
+      matchesCount: newMatches.length,
+    });
+    const matchAlerts = newMatches.flatMap((m) => m.lastEmailAlerts || []);
+    const emailAlerts = [updateEmail, ...matchAlerts];
+
+    const publicUpdated = this.store.toPublicItem(updatedItem);
+    this.store.addNotification({
+      type: isFlagged ? 'fraud_warning' : 'item_updated',
+      matchId: newMatches[0]?.id || null,
+      recipientEmail: publicUpdated.maskedContact,
+      title: isFlagged
+        ? `Updated Report Flagged — "${updatedItem.title}"`
+        : `Report Updated — "${updatedItem.title}"`,
+      message: isFlagged
+        ? `Updated report near ${publicUpdated.location} has an integrity flag: ${allFlagReasons[0]}`
+        : `Report changes saved near ${publicUpdated.location}. ${newMatches.length} potential match${newMatches.length === 1 ? '' : 'es'} evaluated.`,
+      recoveryCode: null,
+      emailStatus: updateEmail.status,
+      emailMode: updateEmail.mode,
+    });
+
+    return {
+      status: 200,
+      result: {
+        message: `${updatedItem.type === 'lost' ? 'Lost' : 'Found'} item report updated.`,
+        item: publicUpdated,
+        analysisMode: analysis.aiMode,
+        matchesFound: newMatches.map((m) => this.store.toPublicMatch(m)),
+        emailStatus: updateEmail.status,
+        emailMode: this.email.getMode(),
+        emailAlerts,
+      },
     };
   }
 

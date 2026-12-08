@@ -140,6 +140,26 @@ export class EmailService {
     }
   }
 
+  async sendItemUpdatedConfirmation(item, { matchesCount = 0 } = {}) {
+    const typeLabel = item.type === 'lost' ? 'Lost Item' : 'Found Item';
+    const subject = `[Lost & Found Detective] ${typeLabel} Report Updated: ${item.title}`;
+    const text = [
+      `Your ${typeLabel} report has been updated in The Lost & Found Detective.`,
+      '',
+      `Title: ${item.title}`,
+      `Category: ${item.category}`,
+      `Location: ${item.location}`,
+      `Re-evaluated Matches: ${matchesCount}`,
+    ].join('\n');
+
+    return this.sendEmail({
+      to: item.contactEmail,
+      subject,
+      text,
+      event: 'item_updated',
+    });
+  }
+
   async sendItemReportConfirmation(item, { analysisMode, matchesCount = 0 } = {}) {
     const typeLabel = item.type === 'lost' ? 'Lost Item' : 'Found Item';
     const subject = `[Lost & Found Detective] ${typeLabel} Report Confirmed: ${item.title}`;

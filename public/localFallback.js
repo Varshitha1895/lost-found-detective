@@ -623,6 +623,151 @@ export async function handleLocalFallback(url, options = {}) {
     return { matches: matches.map((m) => toPublicMatch(db, m)), stats: getStats(db) };
   }
 
+  if (path.startsWith('/api/items/') && (method === 'PATCH' || method === 'PUT')) {
+    const id = decodeURIComponent(path.slice('/api/items/'.length));
+    const item = db.items.find((i) => i.id === id);
+    if (!item) throw new Error('Item not found.');
+    if (
+      item.status === 'recovered' ||
+      db.matches.some((m) => (m.lostItemId === id || m.foundItemId === id) && m.status === 'verified')
+    ) {
+      throw new Error('Cannot edit a report after ownership verification and recovery handoff.');
+    }
+
+    const isForm = options.body instanceof FormData;
+    const readVal = (key) => {
+      if (isForm) {
+        return options.body.has(key) ? String(options.body.get(key) ?? '').trim() : undefined;
+      }
+      return options.bodyObj?.[key] !== undefined ? String(options.bodyObj[key]).trim() : undefined;
+    };
+    const bodyObj = !isForm && typeof options.body === 'string'
+      ? JSON.parse(options.body || '{}')
+      : options.body && typeof options.body === 'object' && !isForm
+        ? options.body
+        : {};
+    options.bodyObj = bodyObj;
+
+    const title = (readVal('title') ?? item.title).trim();
+    const category = (readVal('category') ?? item.category).trim();
+    const description = (readVal('description') ?? item.description).trim();
+    const location = (readVal('location') ?? item.location).trim();
+    const timestamp = readVal('timestamp') ?? item.timestamp;
+    const contactEmail = (readVal('contactEmail') ?? item.contactEmail).toLowerCase();
+    const contactPhone = readVal('contactPhone') !== undefined ? readVal('contactPhone') : (item.contactPhone || '');
+
+    if (title.length < 3) throw new Error('Item title must be at least 3 characters.');
+    if (description.length < 10) throw new Error('Detailed description must be at least 10 characters.');
+    if (location.length < 2) throw new Error('Location must be at least 2 characters.');
+    if (!contactEmail.includes('@')) throw new Error('Please provide a valid contact email address.');
+
+    const rawLat = readVal('latitude');
+    const rawLon = readVal('longitude');
+    const clearCoords = readVal('clearCoordinates') === 'true' || rawLat === '';
+    let coordinates = item.coordinates || null;
+    if (clearCoords) {
+      coordinates = null;
+    } else if (rawLat !== undefined && rawLon !== undefined && rawLat !== '' && rawLon !== '') {
+      const lat = Number.parseFloat(rawLat);
+      const lon = Number.parseFloat(rawLon);
+      if (Number.isFinite(lat) && Number.isFinite(lon)) {
+        coordinates = { latitude: lat, longitude: lon };
+      }
+    }
+
+    const rawVerifId = readVal('verificationId');
+    const maskedVerificationId = rawVerifId
+      ? maskVerificationId(rawVerifId)
+      : readVal('clearVerificationId') === 'true'
+        ? null
+        : item.maskedVerificationId || null;
+
+    let imageDataUrls = Array.isArray(item.imageDataUrls)
+      ? [...item.imageDataUrls]
+      : item.imageDataUrl
+        ? [item.imageDataUrl]
+        : [];
+    let files = [];
+    if (isForm) {
+      files = [...options.body.getAll('images'), ...options.body.getAll('image')].filter(
+        (f) => f && typeof f === 'object' && f.size > 0,
+      );
+      const clearPhotos = readVal('clearPhotos') === 'true';
+      const retainRaw = readVal('retainImageDataUrls');
+      const retained = retainRaw ? JSON.parse(retainRaw) : null;
+      const newUrls = (await Promise.all(files.map(fileToDataUrl))).filter(Boolean);
+      if (clearPhotos) {
+        imageDataUrls = newUrls;
+      } else if (Array.isArray(retained)) {
+        imageDataUrls = [...imageDataUrls.filter((u) => retained.includes(u)), ...newUrls];
+      } else if (newUrls.length > 0) {
+        imageDataUrls = newUrls;
+      }
+    } else if (bodyObj.clearPhotos) {
+      imageDataUrls = [];
+    }
+    if (imageDataUrls.length > 3) {
+      throw new Error('Maximum 3 photos allowed per report.');
+    }
+
+    const integrity = checkLocalIntegrity(title, description, category, timestamp, files);
+    const combined = `${title} ${description}`.toLowerCase();
+    const color = COLOR_WORDS.find((c) => combined.includes(c)) || 'Unspecified';
+    const brand = BRAND_WORDS.find((b) => combined.includes(b)) || 'Unbranded';
+
+    Object.assign(item, {
+      title,
+      category,
+      description,
+      publicSummary: item.type === 'found'
+        ? `${category} item recovered near ${maskLocation(location)}. Subtle details secured for verification.`
+        : description.slice(0, 220),
+      location,
+      coordinates,
+      timestamp,
+      contactEmail,
+      contactPhone,
+      maskedVerificationId,
+      imageDataUrls,
+      imageDataUrl: imageDataUrls[0] || null,
+      flagged: integrity.flagged,
+      flagReasons: integrity.flagReasons,
+      attributes: {
+        primaryColor: color.charAt(0).toUpperCase() + color.slice(1),
+        brand: brand === 'Unbranded' ? 'Unbranded' : brand.charAt(0).toUpperCase() + brand.slice(1),
+      },
+      updatedAt: new Date().toISOString(),
+    });
+
+    db.matches = db.matches.filter(
+      (m) => (m.lostItemId !== id && m.foundItemId !== id) || m.status === 'verified',
+    );
+    const matchesFound = runMatchingForItem(db, item);
+    db.notifications.unshift({
+      id: `notif-${Math.random().toString(36).slice(2, 10)}`,
+      type: integrity.flagged ? 'fraud_warning' : 'item_updated',
+      matchId: matchesFound[0]?.id || null,
+      recipientEmail: maskEmail(contactEmail),
+      title: integrity.flagged
+        ? `Updated Report Flagged — "${title}"`
+        : `Report Updated — "${title}"`,
+      message: `Report changes saved near ${maskLocation(location)}. ${matchesFound.length} match(es) evaluated.`,
+      emailStatus: 'mock_sent',
+      emailMode: 'mock-console',
+      createdAt: new Date().toISOString(),
+    });
+    saveLocalDb(db);
+
+    return {
+      message: `${item.type === 'lost' ? 'Lost' : 'Found'} item report updated.`,
+      item: toPublicItem(item),
+      matchesFound: matchesFound.map((m) => toPublicMatch(db, m)),
+      emailStatus: 'mock_sent',
+      emailMode: 'mock-console',
+      stats: getStats(db),
+    };
+  }
+
   if (path.startsWith('/api/items/') && method === 'GET') {
     const id = decodeURIComponent(path.slice('/api/items/'.length));
     const item = db.items.find((i) => i.id === id);

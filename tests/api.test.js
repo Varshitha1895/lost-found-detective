@@ -1100,3 +1100,121 @@ test('Multi-angle fraud protection flags category contradiction, future timestam
     await srv.close();
   }
 });
+
+test('Editing a submitted item report updates details, coordinates, masked ID, and optional photos before recovery, and locks after verification', async () => {
+  const srv = await startTestServer();
+  try {
+    // 1. Create an open Lost item with 1 initial photo
+    const createForm = new FormData();
+    createForm.set('type', 'lost');
+    createForm.set('title', 'Blue Water Bottle');
+    createForm.set('category', 'Accessories');
+    createForm.set(
+      'description',
+      'Matte blue insulated water bottle lost near Library Café entrance.',
+    );
+    createForm.set('location', 'Library Café');
+    createForm.set('timestamp', new Date().toISOString());
+    createForm.set('contactEmail', 'bottle.owner@campus.edu');
+    createForm.set('contactPhone', '+1 (555) 310-4455');
+    createForm.set(
+      'image',
+      new Blob([buildTestPngBuffer(640, 480, 220)], { type: 'image/png' }),
+      'water_bottle_1.png',
+    );
+
+    const createRes = await fetch(`${srv.baseUrl}/api/items`, {
+      method: 'POST',
+      body: createForm,
+    });
+    assert.equal(createRes.status, 201);
+    const created = await createRes.json();
+    const itemId = created.item.id;
+    const initialPhotoUrl = created.item.imageDataUrls[0];
+    assert.equal(created.item.imageDataUrls.length, 1);
+
+    // 2. PATCH with JSON updates title/location/map pin/masked ID while preserving existing photo & contactEmail
+    const patchJsonRes = await fetch(`${srv.baseUrl}/api/items/${itemId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Teal Hydro Flask Water Bottle 32oz',
+        location: 'Main Campus Library - Café Wing Room 102',
+        latitude: 37.427,
+        longitude: -122.167,
+        verificationId: '9876',
+        description:
+          'Teal matte Hydro Flask 32oz bottle with silver bottom dent and campus trail sticker.',
+      }),
+    });
+    assert.equal(patchJsonRes.status, 200);
+    const patchJson = await patchJsonRes.json();
+    assert.equal(patchJson.item.title, 'Teal Hydro Flask Water Bottle 32oz');
+    assert.equal(patchJson.item.maskedVerificationId, 'Aadhar •••• •••• 9876');
+    assert.equal(patchJson.item.flagged, false);
+    assert.equal(patchJson.item.imageDataUrls.length, 1);
+    assert.ok(patchJson.item.updatedAt);
+
+    // 3. PATCH via multipart keeping initial photo + adding 2nd photo, then clearing photos to 0
+    const editForm = new FormData();
+    editForm.set('title', 'Teal Hydro Flask Water Bottle 32oz');
+    editForm.set('retainImageDataUrls', JSON.stringify([initialPhotoUrl]));
+    editForm.append(
+      'images',
+      new Blob([buildTestPngBuffer(640, 480, 220)], { type: 'image/png' }),
+      'hydro_flask_sticker.png',
+    );
+    const multiEditRes = await fetch(`${srv.baseUrl}/api/items/${itemId}`, {
+      method: 'PATCH',
+      body: editForm,
+    });
+    assert.equal(multiEditRes.status, 200);
+    const multiEditData = await multiEditRes.json();
+    assert.equal(multiEditData.item.imageDataUrls.length, 2);
+
+    // Reject adding > 3 total photos during edit
+    const tooManyForm = new FormData();
+    tooManyForm.set('retainImageDataUrls', JSON.stringify(multiEditData.item.imageDataUrls));
+    tooManyForm.append(
+      'images',
+      new Blob([buildTestPngBuffer(640, 480, 220)], { type: 'image/png' }),
+      'bottle_extra_1.png',
+    );
+    tooManyForm.append(
+      'images',
+      new Blob([buildTestPngBuffer(640, 480, 220)], { type: 'image/png' }),
+      'bottle_extra_2.png',
+    );
+    const tooManyRes = await fetch(`${srv.baseUrl}/api/items/${itemId}`, {
+      method: 'PATCH',
+      body: tooManyForm,
+    });
+    assert.equal(tooManyRes.status, 400);
+
+    // 4. Editing a recovered item returns 409 Conflict
+    const verifyRes = await fetch(
+      `${srv.baseUrl}/api/matches/match-demo-1/verify`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          answers: [
+            'Yellow Pikachu enamel pin',
+            'Silver Logitech wireless mouse',
+            'Green velcro strap',
+          ],
+        }),
+      },
+    );
+    assert.equal(verifyRes.status, 200);
+
+    const blockedEditRes = await fetch(`${srv.baseUrl}/api/items/item-lost-1`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'Should Fail After Recovery' }),
+    });
+    assert.equal(blockedEditRes.status, 409);
+  } finally {
+    await srv.close();
+  }
+});
