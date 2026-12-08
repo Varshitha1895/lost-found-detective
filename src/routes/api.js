@@ -1,0 +1,185 @@
+import express from 'express';
+import multer from 'multer';
+import {
+  CATEGORIES,
+  GEMINI_MODEL,
+  MATCH_CONFIDENCE_THRESHOLD,
+  MAX_IMAGE_BYTES,
+} from '../config.js';
+import {
+  validateImageFile,
+  validateItemPayload,
+  validateVerificationAnswers,
+} from '../utils/validation.js';
+
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: {
+    fileSize: MAX_IMAGE_BYTES,
+    files: 1,
+    fields: 12,
+  },
+});
+
+function handleImageUpload(req, res, next) {
+  const contentType = req.headers['content-type'] || '';
+  if (!contentType.includes('multipart/form-data')) {
+    return next();
+  }
+
+  upload.single('image')(req, res, (err) => {
+    if (err) {
+      if (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE') {
+        return res.status(400).json({
+          error: 'Image exceeds maximum allowed size of 5 MB.',
+        });
+      }
+      return res.status(400).json({
+        error: err.message || 'Invalid file upload request.',
+      });
+    }
+    return next();
+  });
+}
+
+/**
+ * Creates the REST API router for Lost & Found Detective.
+ */
+export function createApiRouter({ store, geminiService, detectiveService }) {
+  const router = express.Router();
+
+  router.get('/health', (_req, res) => {
+    res.json({
+      status: 'ok',
+      service: 'lost-found-detective',
+      model: GEMINI_MODEL,
+      geminiConfigured: geminiService.isLiveEnabled(),
+      aiMode: geminiService.isLiveEnabled() ? 'gemini-live' : 'heuristic-fallback',
+      categories: CATEGORIES,
+      matchThreshold: MATCH_CONFIDENCE_THRESHOLD,
+      stats: store.getStats(),
+    });
+  });
+
+  router.get('/items', (req, res) => {
+    const type =
+      typeof req.query.type === 'string' ? req.query.type.toLowerCase() : undefined;
+    const category =
+      typeof req.query.category === 'string' && req.query.category !== 'All'
+        ? req.query.category
+        : undefined;
+    const status =
+      typeof req.query.status === 'string' && req.query.status !== 'all'
+        ? req.query.status
+        : undefined;
+
+    const items = store.listItems({ type, category, status });
+    res.json({
+      items,
+      stats: store.getStats(),
+    });
+  });
+
+  router.post('/items', handleImageUpload, async (req, res, next) => {
+    try {
+      const payloadCheck = validateItemPayload(req.body);
+      if (!payloadCheck.valid) {
+        return res.status(400).json({
+          error: payloadCheck.errors[0],
+          errors: payloadCheck.errors,
+        });
+      }
+
+      let validatedImage = null;
+      if (req.file) {
+        const imgCheck = validateImageFile(req.file);
+        if (!imgCheck.valid) {
+          return res.status(400).json({ error: imgCheck.error });
+        }
+        validatedImage = imgCheck;
+      }
+
+      const outcome = await detectiveService.reportItem(
+        payloadCheck.data,
+        validatedImage,
+      );
+
+      return res.status(201).json({
+        message: `${payloadCheck.data.type === 'lost' ? 'Lost' : 'Found'} item reported and analyzed.`,
+        ...outcome,
+        stats: store.getStats(),
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  router.post('/items/:id/rematch', async (req, res, next) => {
+    try {
+      const item = store.getItemById(req.params.id);
+      if (!item) {
+        return res.status(404).json({ error: 'Item not found.' });
+      }
+      const matches = await detectiveService.matchItemAgainstStore(item);
+      return res.json({
+        matches: matches.map((m) => store.toPublicMatch(m)),
+        stats: store.getStats(),
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  router.get('/matches', (req, res) => {
+    const minScoreParam = Number.parseInt(req.query.minScore || '', 10);
+    const minScore = Number.isFinite(minScoreParam)
+      ? minScoreParam
+      : MATCH_CONFIDENCE_THRESHOLD;
+
+    res.json({
+      matches: store.listMatches({ minScore }),
+      stats: store.getStats(),
+    });
+  });
+
+  router.post('/matches/:id/verify', async (req, res, next) => {
+    try {
+      const answerCheck = validateVerificationAnswers(req.body?.answers);
+      if (!answerCheck.valid) {
+        return res.status(400).json({ error: answerCheck.error });
+      }
+
+      const outcome = await detectiveService.verifyOwnership(
+        req.params.id,
+        answerCheck.answers,
+      );
+
+      if (outcome.error) {
+        return res.status(outcome.status).json({ error: outcome.error });
+      }
+
+      return res.status(200).json({
+        ...outcome.result,
+        stats: store.getStats(),
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  router.get('/notifications', (_req, res) => {
+    res.json({
+      notifications: store.listNotifications(),
+    });
+  });
+
+  router.post('/demo/reset', (_req, res) => {
+    store.resetToDemo();
+    res.json({
+      message: 'Demo data restored to initial 3 Lost and 3 Found campus items.',
+      stats: store.getStats(),
+    });
+  });
+
+  return router;
+}

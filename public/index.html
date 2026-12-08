@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PS 01: The Lost &amp; Found Detective — AI Campus Recovery</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <div class="brand-block">
+        <div class="brand-badge" aria-hidden="true">AI</div>
+        <div>
+          <h1 class="site-title">The Lost &amp; Found Detective</h1>
+          <p class="site-subtitle">
+            Multimodal Matching &amp; Agentic Ownership Verification powered by Google Gemini 2.5 Flash
+          </p>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <div id="ai-status-pill" class="status-pill" aria-live="polite">
+          Checking AI status...
+        </div>
+        <button
+          id="reset-demo-btn"
+          type="button"
+          class="btn btn-secondary"
+          aria-label="Reset campus items and matches back to initial demo data"
+        >
+          Reset Demo Data
+        </button>
+      </div>
+    </div>
+
+    <div class="container stats-bar" aria-label="Campus recovery summary statistics">
+      <div class="stat-card">
+        <span class="stat-label">Lost Reports</span>
+        <strong id="stat-lost" class="stat-value">0</strong>
+      </div>
+      <div class="stat-card">
+        <span class="stat-label">Found Reports</span>
+        <strong id="stat-found" class="stat-value">0</strong>
+      </div>
+      <div class="stat-card">
+        <span class="stat-label">AI Matches (&ge;50%)</span>
+        <strong id="stat-matches" class="stat-value">0</strong>
+      </div>
+      <div class="stat-card">
+        <span class="stat-label">Items Recovered</span>
+        <strong id="stat-recovered" class="stat-value">0</strong>
+      </div>
+    </div>
+
+    <nav class="container main-nav" aria-label="Primary workspace sections">
+      <a href="#matches-section" class="nav-link">AI Detective Matches</a>
+      <a href="#report-section" class="nav-link">Report Lost / Found</a>
+      <a href="#items-section" class="nav-link">Campus Items Board</a>
+      <a href="#notifications-section" class="nav-link">Recovery Notifications</a>
+    </nav>
+  </header>
+
+  <main id="main-content" class="container main-grid">
+    <!-- Left Column: Report Form -->
+    <section id="report-section" class="panel report-panel" aria-labelledby="report-heading">
+      <div class="panel-header">
+        <h2 id="report-heading">Report a Lost or Found Item</h2>
+        <p class="panel-desc">
+          Submit item details and an optional photo. Gemini 2.5 Flash extracts visual &amp; semantic clues and checks for matches automatically.
+        </p>
+      </div>
+
+      <form id="report-form" class="report-form" novalidate>
+        <fieldset class="fieldset-group">
+          <legend class="field-legend">Report Type</legend>
+          <div class="radio-row">
+            <label for="type-lost" class="radio-card">
+              <input type="radio" id="type-lost" name="type" value="lost" checked />
+              <span>Lost Item</span>
+            </label>
+            <label for="type-found" class="radio-card">
+              <input type="radio" id="type-found" name="type" value="found" />
+              <span>Found Item</span>
+            </label>
+          </div>
+        </fieldset>
+
+        <div class="form-field">
+          <label for="item-title">Item Title <span class="required-mark" aria-hidden="true">*</span></label>
+          <input
+            id="item-title"
+            name="title"
+            type="text"
+            required
+            minlength="3"
+            maxlength="120"
+            placeholder="e.g., Navy Blue Dell Laptop Backpack"
+            autocomplete="off"
+          />
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-field">
+            <label for="item-category">Category <span class="required-mark" aria-hidden="true">*</span></label>
+            <select id="item-category" name="category" required>
+              <option value="Electronics">Electronics</option>
+              <option value="ID Card">ID Card</option>
+              <option value="Wallet">Wallet</option>
+              <option value="Books">Books</option>
+              <option value="Accessories">Accessories</option>
+              <option value="Other">Other</option>
+            </select>
+          </div>
+
+          <div class="form-field">
+            <label for="item-timestamp">Date &amp; Time <span class="required-mark" aria-hidden="true">*</span></label>
+            <input id="item-timestamp" name="timestamp" type="datetime-local" required />
+          </div>
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-field">
+            <label for="item-location">Campus Location <span class="required-mark" aria-hidden="true">*</span></label>
+            <input
+              id="item-location"
+              name="location"
+              type="text"
+              required
+              minlength="2"
+              maxlength="150"
+              placeholder="e.g., Main Library 2nd Floor"
+            />
+          </div>
+
+          <div class="form-field">
+            <label for="item-email">Contact Email <span class="required-mark" aria-hidden="true">*</span></label>
+            <input
+              id="item-email"
+              name="contactEmail"
+              type="email"
+              required
+              maxlength="254"
+              placeholder="you@campus.edu"
+            />
+          </div>
+        </div>
+
+        <div class="form-field">
+          <label for="item-description">
+            Detailed Description <span class="required-mark" aria-hidden="true">*</span>
+          </label>
+          <textarea
+            id="item-description"
+            name="description"
+            rows="4"
+            required
+            minlength="10"
+            maxlength="1500"
+            placeholder="Include brand, color, stickers, scratches, contents, or keychain details so our AI Detective can match and verify ownership."
+          ></textarea>
+          <p class="field-hint">
+            Tip: Mention subtle details (pins, scratches, inner pocket items). Found-item subtle details stay hidden from public view.
+          </p>
+        </div>
+
+        <div class="form-field">
+          <label for="item-image">Optional Photo (JPEG or PNG, max 5 MB)</label>
+          <input
+            id="item-image"
+            name="image"
+            type="file"
+            accept="image/jpeg,image/png"
+            aria-describedby="image-hint"
+          />
+          <p id="image-hint" class="field-hint">
+            Gemini 2.5 Flash analyzes uploaded photos alongside your description.
+          </p>
+          <div id="image-preview-wrap" class="image-preview-wrap" hidden>
+            <img id="image-preview" alt="Selected item preview" class="image-preview" />
+            <button
+              id="clear-image-btn"
+              type="button"
+              class="btn btn-secondary btn-small"
+              aria-label="Remove selected image"
+            >
+              Remove Photo
+            </button>
+          </div>
+        </div>
+
+        <div id="form-feedback" class="feedback-banner" role="status" aria-live="polite" hidden></div>
+
+        <button id="submit-item-btn" type="submit" class="btn btn-primary btn-full">
+          Submit Report &amp; Run AI Detective
+        </button>
+      </form>
+    </section>
+
+    <!-- Right Column: Matches, Board, Notifications -->
+    <div class="right-column">
+      <section id="matches-section" class="panel" aria-labelledby="matches-heading">
+        <div class="panel-header panel-header-inline">
+          <div>
+            <h2 id="matches-heading">AI Detective Matches (&ge;50% Confidence)</h2>
+            <p class="panel-desc">
+              Matched pairs automatically receive 3 non-leaking ownership verification questions.
+            </p>
+          </div>
+          <span class="badge badge-info">Preloaded Demo Ready</span>
+        </div>
+
+        <div id="matches-list" class="cards-stack" aria-live="polite"></div>
+      </section>
+
+      <section id="items-section" class="panel" aria-labelledby="items-heading">
+        <div class="panel-header panel-header-inline">
+          <div>
+            <h2 id="items-heading">Campus Lost &amp; Found Board</h2>
+            <p class="panel-desc">
+              Found item subtle details are protected until ownership is verified.
+            </p>
+          </div>
+          <div class="filters-row">
+            <label for="filter-type" class="sr-only">Filter by report type</label>
+            <select id="filter-type" aria-label="Filter items by report type">
+              <option value="all">All Types</option>
+              <option value="lost">Lost Only</option>
+              <option value="found">Found Only</option>
+            </select>
+
+            <label for="filter-category" class="sr-only">Filter by category</label>
+            <select id="filter-category" aria-label="Filter items by category">
+              <option value="All">All Categories</option>
+              <option value="Electronics">Electronics</option>
+              <option value="ID Card">ID Card</option>
+              <option value="Wallet">Wallet</option>
+              <option value="Books">Books</option>
+              <option value="Accessories">Accessories</option>
+              <option value="Other">Other</option>
+            </select>
+          </div>
+        </div>
+
+        <div id="items-list" class="items-grid" aria-live="polite"></div>
+      </section>
+
+      <section id="notifications-section" class="panel" aria-labelledby="notifications-heading">
+        <div class="panel-header">
+          <h2 id="notifications-heading">Recovery &amp; Detective Notifications</h2>
+          <p class="panel-desc">
+            Simulated recovery handoff alerts triggered when ownership verification succeeds.
+          </p>
+        </div>
+        <ul id="notifications-list" class="notifications-list" aria-live="polite"></ul>
+      </section>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <p>PS 01: The Lost &amp; Found Detective &bull; Built for Google Cloud Run</p>
+      <p>AI Engine: Google GenAI SDK (<code>@google/genai</code> / <code>gemini-2.5-flash</code>)</p>
+    </div>
+  </footer>
+
+  <!-- Ownership Verification Modal -->
+  <div
+    id="verify-modal"
+    class="modal-backdrop"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="verify-modal-title"
+    hidden
+  >
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h2 id="verify-modal-title">Verify Item Ownership</h2>
+          <p id="verify-modal-subtitle" class="modal-subtitle"></p>
+        </div>
+        <button
+          id="close-modal-btn"
+          type="button"
+          class="btn btn-secondary btn-small"
+          aria-label="Close ownership verification dialog"
+        >
+          Close
+        </button>
+      </div>
+
+      <div id="verify-match-context" class="verify-context"></div>
+
+      <form id="verify-form" class="verify-form" novalidate>
+        <div id="verify-questions-container" class="questions-stack"></div>
+
+        <div id="verify-result-banner" class="feedback-banner" role="status" aria-live="polite" hidden></div>
+
+        <div class="modal-actions">
+          <button
+            id="cancel-verify-btn"
+            type="button"
+            class="btn btn-secondary"
+          >
+            Cancel
+          </button>
+          <button
+            id="submit-verify-btn"
+            type="submit"
+            class="btn btn-primary"
+          >
+            Submit Answers to AI Judge
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="/app.js" type="module"></script>
+</body>
+</html>

@@ -1,0 +1,28 @@
+{
+  "name": "lost-found-detective",
+  "version": "1.0.0",
+  "description": "PS 01: The Lost & Found Detective — AI multimodal campus lost & found matching and agentic ownership verification powered by Google Gemini 2.5 Flash.",
+  "type": "module",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "test": "node --test tests/*.test.js"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "dependencies": {
+    "@google/genai": "^1.30.0",
+    "express": "^5.1.0",
+    "multer": "^2.0.0"
+  },
+  "keywords": [
+    "lost-and-found",
+    "gemini",
+    "google-genai",
+    "cloud-run",
+    "ai-detective"
+  ],
+  "license": "MIT"
+}
