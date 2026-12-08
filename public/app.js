@@ -966,10 +966,17 @@ function renderPakkaPakkanaStage(stageEl, selectedItem) {
 
         card.appendChild(createEl('h4', 'pakka-match-title', counterpart.title));
 
-        const contentSplit = createEl('div', 'pakka-card-content-split');
-        contentSplit.appendChild(buildItemMedia(counterpart));
-        contentSplit.appendChild(buildMetaGrid(counterpart));
-        card.appendChild(contentSplit);
+        if (getItemImages(counterpart).length > 0) {
+          const contentSplit = createEl('div', 'pakka-card-content-split');
+          contentSplit.appendChild(buildItemMedia(counterpart));
+          contentSplit.appendChild(buildMetaGrid(counterpart));
+          card.appendChild(contentSplit);
+        } else {
+          const compactMedia = buildItemMedia(counterpart);
+          compactMedia.classList.add('is-compact');
+          card.appendChild(compactMedia);
+          card.appendChild(buildMetaGrid(counterpart));
+        }
 
         const cpProtected = buildProtectedNotice(counterpart);
         if (cpProtected) {
